@@ -411,7 +411,13 @@ mod tests {
 
         let mut results = Vec::new();
         plugin.run_monitoring(
-            || vec!["good.com".to_string(), "bad.com".to_string(), "timeout.com".to_string()],
+            || {
+                vec![
+                    "good.com".to_string(),
+                    "bad.com".to_string(),
+                    "timeout.com".to_string(),
+                ]
+            },
             |domain, color, reason| {
                 results.push((domain, color, reason));
             },

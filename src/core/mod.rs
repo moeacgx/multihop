@@ -325,13 +325,7 @@ mod tests {
             core.get_domain_color("entry.com"),
             Some(DomainColor::Normal)
         );
-        assert_eq!(
-            core.get_domain_color("transit.com"),
-            Some(DomainColor::Red)
-        );
-        assert_eq!(
-            core.get_domain_color("exit.com"),
-            Some(DomainColor::Red)
-        );
+        assert_eq!(core.get_domain_color("transit.com"), Some(DomainColor::Red));
+        assert_eq!(core.get_domain_color("exit.com"), Some(DomainColor::Red));
     }
 }

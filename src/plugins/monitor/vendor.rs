@@ -115,9 +115,7 @@ impl BoceVendor {
     }
 
     fn get_api_key(&self) -> VendorResult<&str> {
-        self.api_key
-            .as_deref()
-            .ok_or(VendorError::MissingApiKey)
+        self.api_key.as_deref().ok_or(VendorError::MissingApiKey)
     }
 
     /// Create HTTP check task
