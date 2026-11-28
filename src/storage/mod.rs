@@ -189,6 +189,18 @@ impl Storage {
         Ok(())
     }
 
+    /// Update domain pooled state (called when Cloudflare plugin succeeds)
+    pub fn update_domain_pooled(&mut self, root_domain: &str, pooled: bool) -> StorageResult<()> {
+        let rows = self.conn.execute(
+            "UPDATE root_domains SET pooled = ?2 WHERE root_domain = ?1",
+            (root_domain, pooled),
+        )?;
+        if rows == 0 {
+            return Err(StorageError::DomainNotFound(root_domain.to_string()));
+        }
+        Ok(())
+    }
+
     /// Create a URL record
     pub fn create_url(&mut self, url: UrlRecord) -> StorageResult<i64> {
         self.conn.execute(
