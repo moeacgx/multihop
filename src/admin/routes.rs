@@ -2,9 +2,9 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
+use time::Duration as SignedDuration;
 use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
-use time::Duration as SignedDuration;
 
 use super::handlers::{self, AppState};
 
