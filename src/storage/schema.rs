@@ -40,6 +40,18 @@ pub fn initialize_schema(conn: &Connection) -> SqlResult<()> {
         [],
     )?;
 
+    // Short code mapping table
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS short_codes (
+            entry_host TEXT NOT NULL,
+            short_code TEXT NOT NULL,
+            url_id INTEGER NOT NULL,
+            PRIMARY KEY (entry_host, short_code),
+            FOREIGN KEY (url_id) REFERENCES urls(id) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     // Categories table
     conn.execute(
         "CREATE TABLE IF NOT EXISTS categories (

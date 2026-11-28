@@ -399,4 +399,36 @@ impl Storage {
         )?;
         Ok(())
     }
+
+    /// Set short code mapping for a URL
+    pub fn set_url_short_code(
+        &mut self,
+        url_id: i64,
+        entry_host: &str,
+        short_code: &str,
+    ) -> StorageResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO short_codes (entry_host, short_code, url_id) VALUES (?1, ?2, ?3)",
+            (entry_host, short_code, url_id),
+        )?;
+        Ok(())
+    }
+
+    /// Get URL by entry host and short code
+    pub fn get_url_by_entry_and_code(
+        &self,
+        entry_host: &str,
+        short_code: &str,
+    ) -> StorageResult<UrlRecord> {
+        let url_id: i64 = self
+            .conn
+            .query_row(
+                "SELECT url_id FROM short_codes WHERE entry_host = ?1 AND short_code = ?2",
+                (entry_host, short_code),
+                |row| row.get(0),
+            )
+            .map_err(|_| StorageError::UrlNotFound(0))?;
+
+        self.get_url(url_id)
+    }
 }
