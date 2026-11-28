@@ -1,0 +1,331 @@
+//! The server-rendered pages. A visitor who is not logged in is sent to the login page.
+//! Changes are made by the page script through the JSON API, not by these handlers.
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    Form,
+};
+use serde::Deserialize;
+use tower_sessions::Session;
+
+use crate::admin::handlers::{
+    build_category_views, build_domain_views, build_url_view, build_url_views, is_authenticated,
+    AppState, SESSION_USER_KEY,
+};
+use crate::admin::plugins::{cloudflare_overview, MonitorJob};
+use crate::admin::templates::{self, esc, OverviewData};
+use crate::admin::AdminError;
+use crate::core::Core;
+use crate::storage::{DomainPool, StorageError};
+
+async fn current_user(session: &Session) -> Option<String> {
+    session.get::<String>(SESSION_USER_KEY).await.ok().flatten()
+}
+
+fn error_status(err: &AdminError) -> StatusCode {
+    match err {
+        AdminError::Storage(StorageError::UrlNotFound(_))
+        | AdminError::Storage(StorageError::CategoryNotFound(_))
+        | AdminError::Storage(StorageError::DomainNotFound(_)) => StatusCode::NOT_FOUND,
+        AdminError::Auth(_) => StatusCode::UNAUTHORIZED,
+        AdminError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+        AdminError::Conflict(_) => StatusCode::CONFLICT,
+        AdminError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn error_message(err: &AdminError) -> String {
+    match err {
+        AdminError::Storage(e) => crate::admin::storage_error_message(e),
+        AdminError::Auth(m) | AdminError::InvalidInput(m) | AdminError::Conflict(m) => m.clone(),
+    }
+}
+
+/// Run `build` against the core (on a blocking thread, lock not held across an await) and wrap
+/// its body in the page frame
+async fn render_page<F>(
+    state: &AppState,
+    session: &Session,
+    active: &'static str,
+    title: &'static str,
+    build: F,
+) -> Response
+where
+    F: FnOnce(&Core) -> Result<String, AdminError> + Send + 'static,
+{
+    let Some(user) = current_user(session).await else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    match state.with_core(move |core| build(core)).await {
+        Ok(body) => Html(templates::layout(title, active, &user, &body)).into_response(),
+        Err(err) => {
+            let body = format!(
+                "<div class=\"notice bad\">{}</div><p><a href=\"/admin/dashboard\">返回概览</a></p>",
+                esc(&error_message(&err))
+            );
+            (
+                error_status(&err),
+                Html(templates::layout(title, active, &user, &body)),
+            )
+                .into_response()
+        }
+    }
+}
+
+// ============================================================================
+// Entry, login and logout
+// ============================================================================
+
+/// `/admin`: the overview when logged in, the login page otherwise
+pub async fn admin_root(session: Session) -> Redirect {
+    if is_authenticated(&session).await {
+        Redirect::to("/admin/dashboard")
+    } else {
+        Redirect::to("/admin/login")
+    }
+}
+
+pub async fn login_page(session: Session) -> Response {
+    if is_authenticated(&session).await {
+        return Redirect::to("/admin/dashboard").into_response();
+    }
+    Html(templates::login_page(None)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginForm {
+    username: String,
+    password: String,
+}
+
+pub async fn login_post(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    match state
+        .auth
+        .verify(form.username.trim(), &form.password)
+        .await
+    {
+        Ok(()) => {
+            // a fresh session id for the new login
+            let _ = session.cycle_id().await;
+            if session
+                .insert(SESSION_USER_KEY, form.username.trim().to_string())
+                .await
+                .is_err()
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Html(templates::login_page(Some(
+                        "登录失败：无法创建会话，请稍后重试",
+                    ))),
+                )
+                    .into_response();
+            }
+            Redirect::to("/admin/dashboard").into_response()
+        }
+        Err(message) => (
+            StatusCode::UNAUTHORIZED,
+            Html(templates::login_page(Some(&message))),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn logout(session: Session) -> Redirect {
+    let _ = session.flush().await;
+    Redirect::to("/admin/login")
+}
+
+// ============================================================================
+// Pages
+// ============================================================================
+
+pub async fn dashboard(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "dashboard", "概览", |core| {
+        let storage = core.storage();
+        let domains = build_domain_views(storage, None)?;
+        let switches = storage.get_switches()?;
+        let checks = storage.recent_monitor_checks(10)?;
+        let data = OverviewData {
+            domains: &domains,
+            url_count: storage.list_urls()?.len(),
+            category_count: storage.list_categories()?.len(),
+            switches: &switches,
+            checks: &checks,
+            cloudflare_ready: cloudflare_overview(storage)?.config.ready,
+        };
+        Ok(templates::dashboard_body(&data))
+    })
+    .await
+}
+
+pub async fn domains(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "domains", "域名池", |core| {
+        Ok(templates::domains_body(&build_domain_views(
+            core.storage(),
+            None,
+        )?))
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UrlsQuery {
+    pub category: Option<i64>,
+}
+
+pub async fn urls(
+    State(state): State<AppState>,
+    session: Session,
+    Query(query): Query<UrlsQuery>,
+) -> Response {
+    let public = state.public.clone();
+    render_page(&state, &session, "urls", "短链", move |core| {
+        let storage = core.storage();
+        let categories = build_category_views(storage)?;
+        let urls = build_url_views(storage, &public, query.category)?;
+        Ok(templates::urls_body(&urls, &categories, query.category))
+    })
+    .await
+}
+
+/// `前缀.入口根域名` of every entry-pool domain, with whether it is pooled
+fn entry_hosts(core: &Core) -> Result<Vec<(String, bool)>, AdminError> {
+    Ok(core
+        .storage()
+        .list_domains_by_pool(DomainPool::Entry)?
+        .into_iter()
+        .filter_map(|d| {
+            d.prefix
+                .map(|p| (format!("{}.{}", p, d.root_domain), d.pooled))
+        })
+        .collect())
+}
+
+pub async fn url_new(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "urls", "新建短链", |core| {
+        Ok(templates::url_form_body(
+            None,
+            &entry_hosts(core)?,
+            &build_category_views(core.storage())?,
+        ))
+    })
+    .await
+}
+
+pub async fn url_edit(
+    State(state): State<AppState>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Response {
+    let public = state.public.clone();
+    render_page(&state, &session, "urls", "编辑短链", move |core| {
+        let url = build_url_view(core.storage(), &public, id)?;
+        Ok(templates::url_form_body(
+            Some(&url),
+            &entry_hosts(core)?,
+            &build_category_views(core.storage())?,
+        ))
+    })
+    .await
+}
+
+pub async fn categories(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "categories", "分类", |core| {
+        Ok(templates::categories_body(&build_category_views(
+            core.storage(),
+        )?))
+    })
+    .await
+}
+
+pub async fn category_detail(
+    State(state): State<AppState>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Response {
+    let public = state.public.clone();
+    render_page(
+        &state,
+        &session,
+        "categories",
+        "分类下的短链",
+        move |core| {
+            let storage = core.storage();
+            let category = build_category_views(storage)?
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or(AdminError::Storage(StorageError::CategoryNotFound(id)))?;
+            let urls = build_url_views(storage, &public, Some(id))?;
+            Ok(templates::category_detail_body(&category, &urls))
+        },
+    )
+    .await
+}
+
+pub async fn switches(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "switches", "全局开关", |core| {
+        Ok(templates::switches_body(&core.storage().get_switches()?))
+    })
+    .await
+}
+
+pub async fn monitor(State(state): State<AppState>, session: Session) -> Response {
+    let job: MonitorJob = state
+        .monitor_job
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let key_configured = std::env::var("BOCE_API_KEY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    render_page(&state, &session, "monitor", "拨测监测", move |core| {
+        let storage = core.storage();
+        Ok(templates::monitor_body(
+            key_configured,
+            &job,
+            &build_domain_views(storage, None)?,
+            &storage.recent_monitor_checks(100)?,
+        ))
+    })
+    .await
+}
+
+pub async fn cloudflare(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "cloudflare", "Cloudflare 插件", |core| {
+        let overview = cloudflare_overview(core.storage())?;
+        Ok(templates::cloudflare_body(
+            &overview.config,
+            &overview.domains,
+        ))
+    })
+    .await
+}
+
+// ============================================================================
+// Static files (no CDN: the page script and style are part of the binary)
+// ============================================================================
+
+pub async fn static_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        templates::ADMIN_CSS,
+    )
+        .into_response()
+}
+
+pub async fn static_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        templates::ADMIN_JS,
+    )
+        .into_response()
+}

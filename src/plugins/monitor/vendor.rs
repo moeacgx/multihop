@@ -3,6 +3,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -102,7 +103,8 @@ struct BoceHijackNodeResult {
 /// - Hijack check: https://www.boce.com/document/api/142/135 (create), https://www.boce.com/document/api/142/143 (result)
 /// - Node list: https://www.boce.com/document/api/70/72
 pub struct BoceVendor {
-    client: Client,
+    /// Built on first use, so creating the vendor and dropping it need no HTTP runtime
+    client: OnceLock<Client>,
     api_key: Option<String>,
     #[cfg(test)]
     base_url: String,
@@ -111,11 +113,15 @@ pub struct BoceVendor {
 impl BoceVendor {
     pub fn new() -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             api_key: env::var("BOCE_API_KEY").ok(),
             #[cfg(test)]
             base_url: "https://api.boce.com".to_string(),
         }
+    }
+
+    fn client(&self) -> &Client {
+        self.client.get_or_init(Client::new)
     }
 
     fn get_api_key(&self) -> VendorResult<&str> {
@@ -144,7 +150,7 @@ impl BoceVendor {
         );
 
         let response = self
-            .client
+            .client()
             .get(&url)
             .timeout(Duration::from_secs(30))
             .send()
@@ -173,7 +179,7 @@ impl BoceVendor {
         // Poll up to 12 times (2 minutes total)
         for _ in 0..12 {
             let response = self
-                .client
+                .client()
                 .get(&url)
                 .timeout(Duration::from_secs(30))
                 .send()
@@ -206,7 +212,7 @@ impl BoceVendor {
         );
 
         let response = self
-            .client
+            .client()
             .get(&url)
             .timeout(Duration::from_secs(30))
             .send()
@@ -239,7 +245,7 @@ impl BoceVendor {
         );
 
         let response = self
-            .client
+            .client()
             .get(&url)
             .timeout(Duration::from_secs(30))
             .send()
@@ -267,7 +273,7 @@ impl BoceVendor {
         // Poll up to 24 times (2 minutes total, every 5 seconds)
         for _ in 0..24 {
             let response = self
-                .client
+                .client()
                 .get(&url)
                 .timeout(Duration::from_secs(30))
                 .send()
@@ -456,7 +462,7 @@ mod tests {
         // a non-existent local port. This will cause reqwest to fail with
         // a connection error that would normally contain the full URL.
         let vendor = BoceVendor {
-            client: Client::new(),
+            client: OnceLock::new(),
             api_key: Some("SECRET_KEY_12345".to_string()),
             base_url: "http://127.0.0.1:1".to_string(),
         };

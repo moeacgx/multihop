@@ -84,7 +84,7 @@ pub async fn init_core(storage: Storage) -> SharedCore {
     .expect("无法初始化插件")
 }
 
-fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
+pub fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
     core.lock().unwrap_or_else(|e| e.into_inner())
 }
 

@@ -12,7 +12,10 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::admin::Credentials;
-use crate::plugins::DomainColor;
+use crate::core::Core;
+use crate::plugins::cloudflare::testing::MockClient;
+use crate::plugins::monitor::vendor::MockVendor;
+use crate::plugins::{CloudflareConfig, CloudflarePlugin, DomainColor, MonitorPlugin, PluginHost};
 use crate::storage::{RootDomainRecord, SwitchesRecord};
 
 const TARGET: &str = "https://target.example/page";
@@ -34,10 +37,25 @@ impl Resp {
     }
 }
 
+/// The jump flow and the admin each hold their own connection, as in the real server, and both
+/// point at one database file
 struct App {
     router: Router,
     storage: Arc<Mutex<Storage>>,
+    db_path: std::path::PathBuf,
 }
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = self.db_path.clone().into_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+static NEXT_DB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn domain(name: &str, pool: DomainPool, prefix: Option<&str>, pooled: bool) -> RootDomainRecord {
     RootDomainRecord {
@@ -53,7 +71,12 @@ fn domain(name: &str, pool: DomainPool, prefix: Option<&str>, pooled: bool) -> R
 
 /// One entry domain, `transit` transit domains and `exit` exit domains, all pooled
 fn app_with_pools(transit: &[&str], exit: &[&str]) -> App {
-    let mut storage = Storage::in_memory().unwrap();
+    let db_path = std::env::temp_dir().join(format!(
+        "multihop-server-test-{}-{}.db",
+        std::process::id(),
+        NEXT_DB.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let mut storage = Storage::open(&db_path).unwrap();
     storage
         .add_domain(domain("entry1.com", DomainPool::Entry, Some("go"), true))
         .unwrap();
@@ -71,9 +94,26 @@ fn app_with_pools(transit: &[&str], exit: &[&str]) -> App {
     let auth = AdminAuth::new(Some(
         Credentials::from_password("admin".to_string(), "test-password").unwrap(),
     ));
+    // mock plugins: nothing here may reach the network
+    let core: SharedCore = Arc::new(std::sync::Mutex::new(Core::with_storage(
+        Storage::open(&db_path).unwrap(),
+        PluginHost::with_plugins(
+            MonitorPlugin::with_vendor(Box::new(MockVendor::new())),
+            CloudflarePlugin::with_client(
+                Box::new(MockClient::new()),
+                CloudflareConfig {
+                    api_token: "test-token".into(),
+                    account_id: "acc".into(),
+                    source_ip: "203.0.113.7".parse().unwrap(),
+                    cert_dir: db_path.with_extension("certs"),
+                },
+            ),
+        ),
+    )));
     App {
-        router: build_app(storage.clone(), auth, PublicConfig::default()),
+        router: build_app(storage.clone(), core, auth, PublicConfig::default()),
         storage,
+        db_path,
     }
 }
 
@@ -541,11 +581,15 @@ async fn only_get_and_head_are_served() {
 #[tokio::test]
 async fn target_that_is_not_a_web_link_is_refused() {
     let app = standard_app();
-    let code = create_url_via_admin(
-        &app,
-        url_body(serde_json::json!({"link": "javascript:alert(1)"})),
-    )
-    .await;
+    // the admin refuses such a link (see the admin tests), so plant it in the database the way
+    // old or hand-edited data would be there
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    {
+        let mut storage = app.storage.lock().await;
+        let mut url = storage.list_urls().unwrap().remove(0);
+        url.link = "javascript:alert(1)".to_string();
+        storage.update_url(url).unwrap();
+    }
 
     let reply = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);

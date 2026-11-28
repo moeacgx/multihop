@@ -30,8 +30,8 @@ async fn main() {
         });
     tracing::info!("数据库：{}", storage_path.display());
 
-    // 后台和跳转共用一个存储连接，插件定时任务经核心用自己的连接。
-    // 三个连接指向同一个 SQLite 文件，写入互相等待，不会失败。
+    // 跳转用自己的存储连接，后台和插件定时任务经核心共用另一个连接。
+    // 两个连接指向同一个 SQLite 文件，写入互相等待，不会失败。
     let web_storage = storage::Storage::open(&storage_path).expect("无法打开数据库");
     let plugin_storage = storage::Storage::open(&storage_path).expect("无法为插件打开数据库");
 
@@ -45,12 +45,14 @@ async fn main() {
     tracing::info!("管理员账号：{}", admin_username);
 
     // 插件：核心拿着插件宿主，定时任务把结果报给核心。缺密钥的插件不启动，日志里写明。
+    // 后台操作和定时任务共用这一个核心，拨测、Cloudflare 的手动操作用的就是定时任务那份插件实例
     let core = runtime::init_core(plugin_storage).await;
-    let _plugin_tasks = runtime::start_plugins(core);
+    let _plugin_tasks = runtime::start_plugins(core.clone());
 
     // 后台挂在 /admin，其余请求按 Host 进跳转
     let app = server::build_app(
         Arc::new(tokio::sync::Mutex::new(web_storage)),
+        core,
         auth,
         server::PublicConfig::from_env(),
     );
@@ -581,90 +583,5 @@ mod tests {
         // Cleanup
         fs::remove_file(&db_path).ok();
         fs::remove_dir(&temp_dir).ok();
-    }
-}
-
-#[cfg(test)]
-mod admin_integration_tests {
-    use super::*;
-    use crate::admin::{AdminAuth, Credentials};
-    use crate::storage::Storage;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use std::sync::Arc;
-    use tokio::sync::Mutex;
-    use tower::ServiceExt;
-
-    async fn create_test_app() -> axum::Router {
-        let storage = Storage::in_memory().unwrap();
-        let creds = Credentials::from_password("admin".to_string(), "testpass").unwrap();
-        let auth = AdminAuth::new(Some(creds));
-
-        let state = admin::handlers::AppState {
-            storage: Arc::new(Mutex::new(storage)),
-            auth,
-        };
-
-        admin::create_admin_router(state)
-    }
-
-    #[tokio::test]
-    async fn test_admin_not_authenticated_cannot_access_dashboard() {
-        let app = create_test_app().await;
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/admin/dashboard")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn test_admin_not_authenticated_cannot_add_domain() {
-        let app = create_test_app().await;
-
-        let body = serde_json::json!({
-            "root_domain": "test.com",
-            "pool": "entry",
-            "prefix": "t",
-            "note": null
-        });
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/admin/api/domains")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn test_admin_login_page_accessible() {
-        let app = create_test_app().await;
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/admin/login")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
     }
 }
