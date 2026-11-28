@@ -1,0 +1,1477 @@
+//! Admin backend tests: every page renders, and the key API calls create, read, update and
+//! delete. The monitor vendor and the Cloudflare client are mocks; nothing leaves the process.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use super::handlers::AppState;
+use super::{create_admin_router, AdminAuth, Credentials};
+use crate::core::Core;
+use crate::plugins::cloudflare::testing::MockClient;
+use crate::plugins::monitor::vendor::{MockVendor, VendorError};
+use crate::plugins::monitor::ProvinceResult;
+use crate::plugins::{CloudflareConfig, CloudflarePlugin, MonitorPlugin, PluginHost};
+use crate::storage::Storage;
+
+struct App {
+    router: Router,
+    cookie: String,
+    cf: MockClient,
+    certs: PathBuf,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.certs);
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    text: String,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.text)
+            .unwrap_or_else(|_| panic!("not JSON ({}): {}", self.status, self.text))
+    }
+}
+
+fn province(available: bool) -> ProvinceResult {
+    if available {
+        ProvinceResult::Available
+    } else {
+        ProvinceResult::Unavailable { failed_ratio: 1.0 }
+    }
+}
+
+impl App {
+    /// A logged-in app: in-memory storage, mock Cloudflare, mock monitor vendor
+    async fn new(name: &str) -> App {
+        let mut app = App::logged_out(name);
+        let response = app
+            .send(
+                Method::POST,
+                "/admin/login",
+                Some((
+                    "application/x-www-form-urlencoded",
+                    "username=admin&password=secret-pass".to_string(),
+                )),
+                false,
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER);
+        app.cookie = response.headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        app
+    }
+
+    fn logged_out(name: &str) -> App {
+        let certs = std::env::temp_dir().join(format!(
+            "multihop-admin-test-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&certs);
+        let cf = MockClient::new();
+        let plugin = CloudflarePlugin::with_client(
+            Box::new(cf.clone()),
+            CloudflareConfig {
+                api_token: "test-token".into(),
+                account_id: "acc".into(),
+                source_ip: "203.0.113.7".parse().unwrap(),
+                cert_dir: certs.clone(),
+            },
+        );
+        let core = Core::with_storage(
+            Storage::in_memory().unwrap(),
+            PluginHost::with_cloudflare(plugin),
+        );
+
+        let mut vendor = MockVendor::new();
+        let provinces = |flags: &[bool]| {
+            Ok(flags
+                .iter()
+                .enumerate()
+                .map(|(i, ok)| (format!("省{}", i), province(*ok)))
+                .collect())
+        };
+        vendor.set_result("fine.com", provinces(&[true, true, true]));
+        vendor.set_result("sick.com", provinces(&[false, false, false]));
+        vendor.set_result("down.com", Err(VendorError::Timeout));
+
+        let credentials = Credentials::from_password("admin".to_string(), "secret-pass").unwrap();
+        let state = AppState::new(core, AdminAuth::new(Some(credentials)))
+            .with_monitor(MonitorPlugin::with_vendor(Box::new(vendor)));
+        App {
+            router: create_admin_router(state),
+            cookie: String::new(),
+            cf,
+            certs,
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<(&str, String)>,
+        authed: bool,
+    ) -> Reply {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if authed {
+            builder = builder.header(header::COOKIE, &self.cookie);
+        }
+        let request = match body {
+            Some((content_type, text)) => builder
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(text)),
+            None => builder.body(Body::empty()),
+        }
+        .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        Reply {
+            status,
+            headers,
+            text: String::from_utf8_lossy(&bytes).to_string(),
+        }
+    }
+
+    async fn get(&self, uri: &str) -> Reply {
+        self.send(Method::GET, uri, None, true).await
+    }
+
+    async fn call(&self, method: Method, uri: &str, body: Value) -> Reply {
+        self.send(
+            method,
+            uri,
+            Some(("application/json", body.to_string())),
+            true,
+        )
+        .await
+    }
+
+    async fn post(&self, uri: &str, body: Value) -> Reply {
+        self.call(Method::POST, uri, body).await
+    }
+
+    async fn put(&self, uri: &str, body: Value) -> Reply {
+        self.call(Method::PUT, uri, body).await
+    }
+
+    async fn delete(&self, uri: &str, body: Value) -> Reply {
+        self.call(Method::DELETE, uri, body).await
+    }
+
+    async fn add_domain(&self, root: &str, pool: &str, prefix: Option<&str>) -> Reply {
+        self.post(
+            "/admin/api/domains",
+            json!({ "root_domain": root, "pool": pool, "prefix": prefix, "note": null }),
+        )
+        .await
+    }
+
+    async fn new_url(&self, name: &str, entry: &str, code: Option<&str>) -> Reply {
+        self.post(
+            "/admin/api/urls",
+            json!({
+                "name": name,
+                "link": "https://target.example/page",
+                "entry_domain": entry,
+                "short_code": code,
+            }),
+        )
+        .await
+    }
+}
+
+fn assert_chinese_error(reply: &Reply, status: StatusCode, needle: &str) {
+    assert_eq!(reply.status, status, "{}", reply.text);
+    let error = reply.json()["error"].as_str().unwrap().to_string();
+    assert!(error.contains(needle), "「{}」里没有「{}」", error, needle);
+}
+
+// ---------------------------------------------------------------------------
+// Entry, login, pages
+// ---------------------------------------------------------------------------
+
+const PAGES: [(&str, &str); 8] = [
+    ("/admin/dashboard", "概览"),
+    ("/admin/domains", "域名池"),
+    ("/admin/urls", "短链"),
+    ("/admin/urls/new", "新建短链"),
+    ("/admin/categories", "分类"),
+    ("/admin/switches", "全局开关"),
+    ("/admin/monitor", "拨测监测"),
+    ("/admin/cloudflare", "Cloudflare"),
+];
+
+#[tokio::test]
+async fn admin_root_goes_to_login_or_overview() {
+    let app = App::logged_out("root");
+    for uri in ["/admin", "/admin/"] {
+        let reply = app.send(Method::GET, uri, None, false).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER);
+        assert_eq!(reply.headers[header::LOCATION], "/admin/login");
+    }
+
+    let app = App::new("root-in").await;
+    let reply = app.get("/admin").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.headers[header::LOCATION], "/admin/dashboard");
+    // the login page of a logged-in admin goes straight to the overview
+    let reply = app.get("/admin/login").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.headers[header::LOCATION], "/admin/dashboard");
+}
+
+#[tokio::test]
+async fn pages_send_visitors_who_are_not_logged_in_to_the_login_page() {
+    let app = App::logged_out("redirect");
+    let mut uris: Vec<&str> = PAGES.iter().map(|(u, _)| *u).collect();
+    uris.extend(["/admin/urls/1/edit", "/admin/categories/1"]);
+    for uri in uris {
+        let reply = app.send(Method::GET, uri, None, false).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", uri);
+        assert_eq!(reply.headers[header::LOCATION], "/admin/login", "{}", uri);
+    }
+}
+
+#[tokio::test]
+async fn login_page_and_wrong_password_are_chinese() {
+    let app = App::logged_out("login");
+    let page = app.send(Method::GET, "/admin/login", None, false).await;
+    assert_eq!(page.status, StatusCode::OK);
+    for word in ["用户名", "密码", "登录", "多跳跳转后台"] {
+        assert!(page.text.contains(word), "登录页缺少「{}」", word);
+    }
+
+    let reply = app
+        .send(
+            Method::POST,
+            "/admin/login",
+            Some((
+                "application/x-www-form-urlencoded",
+                "username=admin&password=nope".to_string(),
+            )),
+            false,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert!(reply.text.contains("用户名或密码错误"));
+    assert!(reply.headers.get(header::SET_COOKIE).is_none() || !reply.text.contains("概览"));
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let app = App::new("logout").await;
+    let reply = app.send(Method::POST, "/admin/logout", None, true).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.headers[header::LOCATION], "/admin/login");
+    let reply = app.get("/admin/dashboard").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn every_page_renders_in_chinese_without_external_resources() {
+    let app = App::new("pages").await;
+    // some data so the tables render rows as well as empty states
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    app.add_domain("mid.com", "transit", None).await;
+    app.add_domain("out.com", "exit", None).await;
+    let created = app
+        .new_url("演示", "go.entry.com", Some("demo"))
+        .await
+        .json();
+    let url_id = created["id"].as_i64().unwrap();
+    let cat = app
+        .post("/admin/api/categories", json!({ "name": "测试分类" }))
+        .await
+        .json();
+    let cat_id = cat["id"].as_i64().unwrap();
+
+    let mut pages: Vec<(String, String)> = PAGES
+        .iter()
+        .map(|(u, t)| (u.to_string(), t.to_string()))
+        .collect();
+    pages.push((format!("/admin/urls/{}/edit", url_id), "保存修改".into()));
+    pages.push((format!("/admin/categories/{}", cat_id), "测试分类".into()));
+    pages.push((format!("/admin/urls?category={}", cat_id), "短链".into()));
+
+    // words that would show a page that was left in English
+    let english = [
+        "Dashboard",
+        "Login",
+        "Logout",
+        "Username",
+        "Password",
+        "Delete",
+        "Submit",
+        "Save",
+        "Domain Pools",
+        "Categories",
+        "Switches",
+        "Admin",
+        "Cancel",
+    ];
+    for (uri, expect) in pages {
+        let reply = app.get(&uri).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}: {}", uri, reply.text);
+        assert!(reply.text.contains("lang=\"zh-CN\""), "{}", uri);
+        assert!(reply.text.contains(&expect), "{} 缺少「{}」", uri, expect);
+        for menu in [
+            "概览",
+            "域名池",
+            "短链",
+            "分类",
+            "全局开关",
+            "拨测监测",
+            "Cloudflare",
+            "退出登录",
+        ] {
+            assert!(reply.text.contains(menu), "{} 缺少菜单「{}」", uri, menu);
+        }
+        for word in english {
+            assert!(!reply.text.contains(word), "{} 里还有英文「{}」", uri, word);
+        }
+        // scripts and styles come from this server, never from a CDN
+        assert!(!reply.text.contains("src=\"http"), "{}", uri);
+        assert!(!reply.text.contains("href=\"http://"), "{}", uri);
+        assert!(!reply.text.contains("cdn"), "{}", uri);
+    }
+
+    let css = app
+        .send(Method::GET, "/admin/static/admin.css", None, false)
+        .await;
+    assert_eq!(css.status, StatusCode::OK);
+    assert!(css.headers[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("text/css"));
+    let js = app
+        .send(Method::GET, "/admin/static/admin.js", None, false)
+        .await;
+    assert_eq!(js.status, StatusCode::OK);
+    assert!(js.headers[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .contains("javascript"));
+    assert!(!js.text.contains("cdn."));
+    assert!(!css.text.contains("@import"));
+}
+
+#[tokio::test]
+async fn missing_url_or_category_pages_are_404_in_chinese() {
+    let app = App::new("404").await;
+    for uri in ["/admin/urls/999/edit", "/admin/categories/999"] {
+        let reply = app.get(uri).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", uri);
+        assert!(reply.text.contains("不存在"), "{}", uri);
+    }
+}
+
+#[tokio::test]
+async fn page_text_from_the_database_is_escaped() {
+    let app = App::new("escape").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    app.post(
+        "/admin/api/urls",
+        json!({ "name": "<script>alert(1)</script>", "link": "https://x.example/?a=1&b=2",
+                "entry_domain": "go.entry.com", "short_code": "x" }),
+    )
+    .await;
+    for uri in ["/admin/urls", "/admin/urls/1/edit"] {
+        let reply = app.get(uri).await;
+        assert!(!reply.text.contains("<script>alert(1)"), "{}", uri);
+        assert!(reply.text.contains("&lt;script&gt;alert(1)"), "{}", uri);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// API requires a login
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn api_refuses_everything_without_a_login() {
+    let app = App::logged_out("noauth");
+    let calls = [
+        (Method::GET, "/admin/api/domains"),
+        (Method::POST, "/admin/api/domains"),
+        (Method::POST, "/admin/api/domains/batch"),
+        (Method::DELETE, "/admin/api/domains"),
+        (Method::GET, "/admin/api/urls"),
+        (Method::POST, "/admin/api/urls"),
+        (Method::PUT, "/admin/api/urls/1"),
+        (Method::DELETE, "/admin/api/urls/1"),
+        (Method::GET, "/admin/api/categories"),
+        (Method::POST, "/admin/api/categories"),
+        (Method::PUT, "/admin/api/categories/1"),
+        (Method::DELETE, "/admin/api/categories/1"),
+        (Method::GET, "/admin/api/switches"),
+        (Method::PUT, "/admin/api/switches"),
+        (Method::GET, "/admin/api/plugins/monitor"),
+        (Method::POST, "/admin/api/plugins/monitor/run"),
+        (Method::GET, "/admin/api/plugins/cloudflare"),
+        (Method::POST, "/admin/api/plugins/cloudflare/add"),
+    ];
+    for (method, uri) in calls {
+        // a body that is not valid JSON must not matter: the login is checked first
+        let reply = app
+            .send(
+                method.clone(),
+                uri,
+                Some(("application/json", "{".to_string())),
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{} {}", method, uri);
+        assert_eq!(reply.json()["error"], "请先登录", "{} {}", method, uri);
+    }
+}
+
+#[tokio::test]
+async fn malformed_json_gets_a_chinese_error() {
+    let app = App::new("badjson").await;
+    let reply = app
+        .send(
+            Method::POST,
+            "/admin/api/categories",
+            Some(("application/json", "{not json".to_string())),
+            true,
+        )
+        .await;
+    assert_chinese_error(&reply, StatusCode::BAD_REQUEST, "格式不正确");
+}
+
+// ---------------------------------------------------------------------------
+// Domain pools
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn domains_can_be_added_listed_noted_and_deleted() {
+    let app = App::new("domains").await;
+
+    let reply = app.add_domain("Entry.COM", "entry", Some("Go")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json()["root_domain"], "entry.com");
+    assert_eq!(
+        app.add_domain("mid.com", "transit", Some("ignored"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.add_domain("out.com", "exit", None).await.status,
+        StatusCode::OK
+    );
+
+    // all pools, then one pool
+    let all = app.get("/admin/api/domains").await.json();
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    let entry = app.get("/admin/api/domains?pool=entry").await.json();
+    assert_eq!(entry.as_array().unwrap().len(), 1);
+    assert_eq!(entry[0]["prefix"], "go");
+    assert_eq!(entry[0]["pooled"], false, "新添加的域名先是未入池");
+    let transit = app.get("/admin/api/domains?pool=transit").await.json();
+    assert_eq!(transit[0]["prefix"], Value::Null, "中转池没有固定前缀");
+    assert_chinese_error(
+        &app.get("/admin/api/domains?pool=bogus").await,
+        StatusCode::BAD_REQUEST,
+        "域名池",
+    );
+
+    // the note can change, nothing else
+    let reply = app
+        .put("/admin/api/domains/entry.com", json!({ "note": "主入口" }))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let entry = app.get("/admin/api/domains?pool=entry").await.json();
+    assert_eq!(entry[0]["note"], "主入口");
+    assert_eq!(entry[0]["prefix"], "go");
+    assert_chinese_error(
+        &app.put("/admin/api/domains/none.com", json!({ "note": "x" }))
+            .await,
+        StatusCode::NOT_FOUND,
+        "不存在",
+    );
+
+    // delete: one removed, one that is not there
+    let reply = app
+        .delete(
+            "/admin/api/domains",
+            json!({ "domains": ["out.com", "ghost.com"] }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let body = reply.json();
+    assert_eq!(body["deleted_count"], 1);
+    assert_eq!(body["success"], false);
+    assert_eq!(body["results"][0]["removed"], true);
+    assert_eq!(body["results"][1]["removed"], false);
+    assert!(body["results"][1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("不存在"));
+    assert_eq!(
+        app.get("/admin/api/domains")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_chinese_error(
+        &app.delete("/admin/api/domains", json!({ "domains": [] }))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "请先选择",
+    );
+}
+
+#[tokio::test]
+async fn domain_input_is_checked_with_chinese_messages() {
+    let app = App::new("domain-checks").await;
+    assert_chinese_error(
+        &app.add_domain("example.com", "entry", None).await,
+        StatusCode::BAD_REQUEST,
+        "前缀",
+    );
+    assert_chinese_error(
+        &app.add_domain("not a domain", "transit", None).await,
+        StatusCode::BAD_REQUEST,
+        "根域名",
+    );
+    assert_chinese_error(
+        &app.add_domain("例子.com", "transit", None).await,
+        StatusCode::BAD_REQUEST,
+        "punycode",
+    );
+    assert_chinese_error(
+        &app.add_domain("example.com", "elsewhere", None).await,
+        StatusCode::BAD_REQUEST,
+        "域名池",
+    );
+
+    app.add_domain("dup.com", "transit", None).await;
+    assert_chinese_error(
+        &app.add_domain("dup.com", "transit", None).await,
+        StatusCode::CONFLICT,
+        "已经在",
+    );
+    assert_chinese_error(
+        &app.add_domain("dup.com", "exit", None).await,
+        StatusCode::CONFLICT,
+        "另一个域名池",
+    );
+}
+
+#[tokio::test]
+async fn batch_add_judges_each_line_on_its_own() {
+    let app = App::new("batch").await;
+    let reply = app
+        .post(
+            "/admin/api/domains/batch",
+            json!({ "domains": [
+                { "root_domain": "a.com", "pool": "entry", "prefix": "go", "note": "第一个" },
+                { "root_domain": "bad domain", "pool": "entry", "prefix": "go" },
+                { "root_domain": "b.com", "pool": "entry" },
+                { "root_domain": "c.com", "pool": "entry", "prefix": "x" },
+                { "root_domain": "c.com", "pool": "entry", "prefix": "y" },
+            ]}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let body = reply.json();
+    assert_eq!(body["added"], 2);
+    assert_eq!(body["failed"], 3);
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results[0]["success"], true);
+    assert!(results[1]["error"].as_str().unwrap().contains("根域名"));
+    assert!(results[2]["error"].as_str().unwrap().contains("前缀"));
+    assert_eq!(results[3]["success"], true);
+    assert!(results[4]["error"].as_str().unwrap().contains("已经在"));
+    assert_eq!(
+        app.get("/admin/api/domains")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert_chinese_error(
+        &app.post("/admin/api/domains/batch", json!({ "domains": [] }))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "没有可添加",
+    );
+}
+
+#[tokio::test]
+async fn domains_page_lists_each_pool_with_its_state() {
+    let app = App::new("domains-page").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    app.add_domain("fine.com", "transit", None).await;
+    let page = app.get("/admin/domains").await.text;
+    for word in [
+        "入口池",
+        "中转池",
+        "出口池",
+        "entry.com",
+        "go.entry.com",
+        "fine.com",
+        "未入池",
+        "未检测",
+        "批量粘贴添加",
+        "删除选中",
+    ] {
+        assert!(page.contains(word), "域名池页缺少「{}」", word);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Short links
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn urls_can_be_created_read_updated_and_deleted() {
+    let app = App::new("urls").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    app.add_domain("other.com", "entry", Some("jump")).await;
+    let cat_a = app
+        .post("/admin/api/categories", json!({ "name": "甲" }))
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    let cat_b = app
+        .post("/admin/api/categories", json!({ "name": "乙" }))
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+
+    // create with every field
+    let reply = app
+        .post(
+            "/admin/api/urls",
+            json!({
+                "name": "活动页", "link": "https://target.example/a", "note": "春季",
+                "entry_domain": "go.entry.com", "short_code": "spring",
+                "transit_layers": 3, "exit_mode": "nested",
+                "transit_page_override": "on", "exit_page_override": "off",
+                "categories": [cat_a, cat_b],
+            }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let created = reply.json();
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(created["short_url"], "https://go.entry.com/spring");
+
+    let url = app.get(&format!("/admin/api/urls/{}", id)).await.json();
+    assert_eq!(url["name"], "活动页");
+    assert_eq!(url["note"], "春季");
+    assert_eq!(url["transit_layers"], 3);
+    assert_eq!(url["exit_mode"], "nested");
+    assert_eq!(url["transit_page_override"], "on");
+    assert_eq!(url["exit_page_override"], "off");
+    assert_eq!(url["short_url"], "https://go.entry.com/spring");
+    assert_eq!(url["categories"].as_array().unwrap().len(), 2);
+
+    // defaults: 2 layers, direct, follow the globals, a generated short code, no category
+    let plain = app.new_url("默认", "go.entry.com", None).await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.text);
+    let plain_id = plain.json()["id"].as_i64().unwrap();
+    let plain = app
+        .get(&format!("/admin/api/urls/{}", plain_id))
+        .await
+        .json();
+    assert_eq!(plain["transit_layers"], 2);
+    assert_eq!(plain["exit_mode"], "direct");
+    assert_eq!(plain["transit_page_override"], "follow");
+    assert_eq!(plain["exit_page_override"], "follow");
+    assert_eq!(plain["short_code"].as_str().unwrap().len(), 6);
+    assert_eq!(plain["categories"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        app.get("/admin/api/urls")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // update: new entry, new code, one category, zero layers
+    let reply = app
+        .put(
+            &format!("/admin/api/urls/{}", id),
+            json!({
+                "name": "活动页二", "link": "https://target.example/b", "note": null,
+                "entry_domain": "jump.other.com", "short_code": "summer",
+                "transit_layers": 0, "exit_mode": "direct",
+                "transit_page_override": "off", "exit_page_override": "on",
+                "categories": [cat_b],
+            }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json()["short_url"], "https://jump.other.com/summer");
+    let url = app.get(&format!("/admin/api/urls/{}", id)).await.json();
+    assert_eq!(url["name"], "活动页二");
+    assert_eq!(url["transit_layers"], 0);
+    assert_eq!(url["exit_mode"], "direct");
+    assert_eq!(url["entry_domain"], "jump.other.com");
+    assert_eq!(url["short_url"], "https://jump.other.com/summer");
+    assert_eq!(url["categories"].as_array().unwrap().len(), 1);
+    assert_eq!(url["categories"][0]["name"], "乙");
+
+    // update without a short code keeps the current one
+    let reply = app
+        .put(
+            &format!("/admin/api/urls/{}", id),
+            json!({ "name": "活动页二", "link": "https://target.example/b",
+                    "entry_domain": "go.entry.com" }),
+        )
+        .await;
+    assert_eq!(reply.json()["short_url"], "https://go.entry.com/summer");
+
+    // delete
+    assert_eq!(
+        app.delete(&format!("/admin/api/urls/{}", id), json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_chinese_error(
+        &app.get(&format!("/admin/api/urls/{}", id)).await,
+        StatusCode::NOT_FOUND,
+        "不存在",
+    );
+    assert_chinese_error(
+        &app.delete(&format!("/admin/api/urls/{}", id), json!({}))
+            .await,
+        StatusCode::NOT_FOUND,
+        "不存在",
+    );
+    assert_eq!(
+        app.get("/admin/api/urls")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn url_input_is_checked_with_chinese_messages() {
+    let app = App::new("url-checks").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let base = |patch: Value| {
+        let mut body =
+            json!({ "name": "n", "link": "https://t.example", "entry_domain": "go.entry.com" });
+        for (k, v) in patch.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        body
+    };
+    for (patch, needle) in [
+        (json!({ "name": "  " }), "名称"),
+        (json!({ "link": "ftp://x" }), "http"),
+        (json!({ "link": "" }), "目标链接"),
+        (json!({ "entry_domain": "" }), "入口域名"),
+        (json!({ "entry_domain": "nope.entry.com" }), "不在入口池"),
+        (json!({ "short_code": "a/b" }), "短码"),
+        (json!({ "transit_layers": -1 }), "不能小于 0"),
+        (json!({ "exit_mode": "teleport" }), "出口方式"),
+        (json!({ "transit_page_override": "maybe" }), "中转页面"),
+        (json!({ "categories": [999] }), "分类"),
+    ] {
+        let reply = app.post("/admin/api/urls", base(patch.clone())).await;
+        assert_chinese_error(
+            &reply,
+            if patch.get("categories").is_some() {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            needle,
+        );
+    }
+    assert_eq!(
+        app.get("/admin/api/urls")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "校验失败不留下半条记录"
+    );
+
+    // the same code twice on one entry is refused; on another entry it is fine
+    app.add_domain("other.com", "entry", Some("jump")).await;
+    assert_eq!(
+        app.new_url("一", "go.entry.com", Some("same")).await.status,
+        StatusCode::OK
+    );
+    assert_chinese_error(
+        &app.new_url("二", "go.entry.com", Some("same")).await,
+        StatusCode::CONFLICT,
+        "已被另一条短链使用",
+    );
+    assert_eq!(
+        app.new_url("三", "jump.other.com", Some("same"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/admin/api/urls")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn url_pages_show_the_final_address_and_prefill_the_edit_form() {
+    let app = App::new("url-pages").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let id = app
+        .post(
+            "/admin/api/urls",
+            json!({ "name": "编辑我", "link": "https://target.example/a", "entry_domain": "go.entry.com",
+                    "short_code": "abc", "transit_layers": 5, "exit_mode": "nested", "note": "备注内容" }),
+        )
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+
+    let list = app.get("/admin/urls").await.text;
+    assert!(list.contains("https://go.entry.com/abc"));
+    assert!(
+        list.contains("data-action=\"copy\""),
+        "最终访问地址旁要有复制按钮"
+    );
+    assert!(list.contains("在出口域名上嵌套打开"));
+
+    let form = app.get(&format!("/admin/urls/{}/edit", id)).await.text;
+    for word in [
+        "编辑我",
+        "备注内容",
+        "value=\"abc\"",
+        "value=\"5\"",
+        "go.entry.com",
+        "保存修改",
+        "短码",
+        "入口域名",
+        "中转层数",
+        "出口方式",
+        "中转页面",
+        "出口页面",
+        "分类",
+    ] {
+        assert!(form.contains(word), "编辑页缺少「{}」", word);
+    }
+    assert!(form.contains("<option value=\"nested\" selected>"));
+
+    let new_page = app.get("/admin/urls/new").await.text;
+    assert!(new_page.contains("创建短链"));
+    assert!(new_page.contains("value=\"2\""), "中转层数默认 2");
+}
+
+#[tokio::test]
+async fn new_url_form_warns_when_the_entry_pool_is_empty() {
+    let app = App::new("no-entry").await;
+    let page = app.get("/admin/urls/new").await.text;
+    assert!(page.contains("入口池里还没有域名"));
+}
+
+// ---------------------------------------------------------------------------
+// Categories
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn categories_can_be_created_renamed_listed_and_deleted() {
+    let app = App::new("categories").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let id = app
+        .post(
+            "/admin/api/categories",
+            json!({ "name": "推广", "note": "第一批" }),
+        )
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    assert_chinese_error(
+        &app.post("/admin/api/categories", json!({ "name": "推广" }))
+            .await,
+        StatusCode::CONFLICT,
+        "同名",
+    );
+    assert_chinese_error(
+        &app.post("/admin/api/categories", json!({ "name": " " }))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "分类名称",
+    );
+
+    let url_id = app
+        .post(
+            "/admin/api/urls",
+            json!({ "name": "链接", "link": "https://t.example", "entry_domain": "go.entry.com",
+                    "short_code": "k", "categories": [id] }),
+        )
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    let uncategorised = app
+        .new_url("没分类", "go.entry.com", Some("z"))
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+
+    let list = app.get("/admin/api/categories").await.json();
+    assert_eq!(list[0]["name"], "推广");
+    assert_eq!(list[0]["url_count"], 1);
+
+    // the URLs of the category, over the API and on the page
+    let urls = app
+        .get(&format!("/admin/api/categories/{}/urls", id))
+        .await
+        .json();
+    assert_eq!(urls.as_array().unwrap().len(), 1);
+    assert_eq!(urls[0]["id"], url_id);
+    let page = app.get(&format!("/admin/categories/{}", id)).await.text;
+    assert!(page.contains("链接") && page.contains("https://go.entry.com/k"));
+    assert!(!page.contains("没分类"));
+
+    // a URL can sit in several categories, or none
+    let second = app
+        .post("/admin/api/categories", json!({ "name": "备用" }))
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    let reply = app
+        .post(
+            &format!("/admin/api/urls/{}/categories", uncategorised),
+            json!({ "category_id": second }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_chinese_error(
+        &app.post(
+            &format!("/admin/api/urls/{}/categories", uncategorised),
+            json!({ "category_id": 999 }),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "分类",
+    );
+    let reply = app
+        .delete(
+            &format!("/admin/api/urls/{}/categories/{}", uncategorised, second),
+            json!({}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        app.get(&format!("/admin/api/urls/{}/categories", uncategorised))
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // rename
+    assert_eq!(
+        app.put(
+            &format!("/admin/api/categories/{}", id),
+            json!({ "name": "新名字", "note": null })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/admin/api/categories").await.json()[1]["name"],
+        "新名字"
+    );
+    assert_chinese_error(
+        &app.put(
+            &format!("/admin/api/categories/{}", id),
+            json!({ "name": "备用" }),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "同名",
+    );
+    assert_chinese_error(
+        &app.put("/admin/api/categories/999", json!({ "name": "x" }))
+            .await,
+        StatusCode::NOT_FOUND,
+        "不存在",
+    );
+
+    // deleting a category keeps its URLs
+    assert_eq!(
+        app.delete(&format!("/admin/api/categories/{}", id), json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/admin/api/categories")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let url = app.get(&format!("/admin/api/urls/{}", url_id)).await.json();
+    assert_eq!(url["categories"].as_array().unwrap().len(), 0);
+    assert_chinese_error(
+        &app.delete(&format!("/admin/api/categories/{}", id), json!({}))
+            .await,
+        StatusCode::NOT_FOUND,
+        "不存在",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Switches
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn switches_change_one_at_a_time_and_the_page_shows_them() {
+    let app = App::new("switches").await;
+    let now = app.get("/admin/api/switches").await.json();
+    assert_eq!(now["dispatch"], false, "默认不调度");
+    assert_eq!(now["transit_page"], true);
+    assert_eq!(now["exit_page"], true);
+
+    let reply = app
+        .put("/admin/api/switches", json!({ "dispatch": true }))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let now = app.get("/admin/api/switches").await.json();
+    assert_eq!(now["dispatch"], true);
+    assert_eq!(now["transit_page"], true, "只改了调度开关");
+
+    app.put(
+        "/admin/api/switches",
+        json!({ "transit_page": false, "exit_page": false }),
+    )
+    .await;
+    let page = app.get("/admin/switches").await.text;
+    assert!(page.contains("data-switch=\"dispatch\"") && page.contains("aria-checked=\"true\""));
+    assert!(page.contains("aria-label=\"中转页面开关\" aria-checked=\"false\""));
+    assert!(page.contains("aria-label=\"出口页面开关\" aria-checked=\"false\""));
+}
+
+// ---------------------------------------------------------------------------
+// Monitor plugin
+// ---------------------------------------------------------------------------
+
+async fn wait_for_monitor(app: &App) -> Value {
+    for _ in 0..100 {
+        let status = app.get("/admin/api/plugins/monitor").await.json();
+        if status["job"]["running"] == false && status["job"]["finished_at"] != Value::Null {
+            return status["job"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("检测没有在时限内结束");
+}
+
+#[tokio::test]
+async fn monitor_run_reports_colors_and_leaves_the_dispatch_switch_alone() {
+    let app = App::new("monitor").await;
+    app.add_domain("fine.com", "transit", None).await;
+    app.add_domain("sick.com", "exit", None).await;
+    app.add_domain("down.com", "transit", None).await;
+    app.add_domain("unlisted.com", "exit", None).await;
+    let before = app.get("/admin/api/switches").await.json();
+
+    let reply = app.post("/admin/api/plugins/monitor/run", json!({})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json()["total"], 4);
+    let job = wait_for_monitor(&app).await;
+    assert_eq!(job["done"], 4);
+    // down.com times out and unlisted.com has no vendor result: neither gets a color
+    assert_eq!(job["failed"], 2);
+
+    let results = app.get("/admin/api/plugins/monitor/results").await.json();
+    let color = |name: &str| {
+        results["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["root_domain"] == name)
+            .unwrap()["color"]
+            .clone()
+    };
+    assert_eq!(color("fine.com"), "normal");
+    assert_eq!(color("sick.com"), "red");
+    assert_eq!(color("down.com"), Value::Null, "接口失败不上报颜色");
+
+    let log = results["log"].as_array().unwrap();
+    assert_eq!(log.len(), 4);
+    let failed: Vec<&Value> = log.iter().filter(|l| l["ok"] == false).collect();
+    assert_eq!(failed.len(), 2);
+    assert!(failed
+        .iter()
+        .any(|l| l["message"].as_str().unwrap().contains("超时")));
+    assert!(log.iter().all(|l| !l["message"]
+        .as_str()
+        .unwrap()
+        .contains("Monitor check failed")));
+    let sick = log.iter().find(|l| l["root_domain"] == "sick.com").unwrap();
+    assert!(sick["message"].as_str().unwrap().contains("立即处理"));
+
+    assert_eq!(
+        app.get("/admin/api/switches").await.json(),
+        before,
+        "监测不拨调度开关"
+    );
+
+    // the pages show the same results
+    let page = app.get("/admin/monitor").await.text;
+    for word in [
+        "fine.com",
+        "sick.com",
+        "红色",
+        "正常",
+        "检测失败",
+        "立即检测一次",
+        "BOCE_API_KEY",
+    ] {
+        assert!(page.contains(word), "拨测监测页缺少「{}」", word);
+    }
+    let domains = app.get("/admin/domains").await.text;
+    assert!(domains.contains("红色") && domains.contains("正常"));
+    let dashboard = app.get("/admin/dashboard").await.text;
+    assert!(dashboard.contains("最近监测结果") && dashboard.contains("sick.com"));
+}
+
+#[tokio::test]
+async fn monitor_can_check_one_domain_or_one_pool() {
+    let app = App::new("monitor-scope").await;
+    app.add_domain("fine.com", "transit", None).await;
+    app.add_domain("sick.com", "exit", None).await;
+
+    let reply = app
+        .post(
+            "/admin/api/plugins/monitor/run",
+            json!({ "domains": ["sick.com"] }),
+        )
+        .await;
+    assert_eq!(reply.json()["total"], 1);
+    wait_for_monitor(&app).await;
+    let results = app.get("/admin/api/plugins/monitor/results").await.json();
+    assert_eq!(results["log"].as_array().unwrap().len(), 1);
+
+    let reply = app
+        .post(
+            "/admin/api/plugins/monitor/run",
+            json!({ "pool": "transit" }),
+        )
+        .await;
+    assert_eq!(reply.json()["total"], 1);
+    wait_for_monitor(&app).await;
+
+    assert_chinese_error(
+        &app.post(
+            "/admin/api/plugins/monitor/run",
+            json!({ "domains": ["ghost.com"] }),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "不存在",
+    );
+    assert_chinese_error(
+        &app.post("/admin/api/plugins/monitor/run", json!({ "pool": "bogus" }))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "域名池",
+    );
+}
+
+#[tokio::test]
+async fn monitor_run_with_nothing_to_check_says_so() {
+    let app = App::new("monitor-empty").await;
+    assert_chinese_error(
+        &app.post("/admin/api/plugins/monitor/run", json!({})).await,
+        StatusCode::BAD_REQUEST,
+        "没有可检测的域名",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cloudflare plugin
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cloudflare_add_pools_a_domain_only_after_dns_and_certificates_succeed() {
+    let app = App::new("cf-add").await;
+    app.add_domain("ready.com", "transit", None).await;
+    app.add_domain("pending.com", "exit", None).await;
+    app.cf.add_zone("ready.com", "active");
+    app.cf.add_zone("pending.com", "pending");
+
+    let reply = app
+        .post(
+            "/admin/api/plugins/cloudflare/add",
+            json!({ "domains": ["ready.com", "pending.com", "ghost.com"] }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let results = reply.json();
+    assert_eq!(results[0]["pooled"], true);
+    assert_eq!(results[0]["status"], "success");
+    assert!(results[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("已进入域名池"));
+
+    assert_eq!(results[1]["pooled"], false, "NS 还没切不能入池");
+    assert_eq!(results[1]["status"], "ns_not_switched");
+    assert_eq!(results[1]["ns_records"].as_array().unwrap().len(), 2);
+    assert!(results[1]["message"].as_str().unwrap().contains("NS"));
+
+    assert_eq!(results[2]["pooled"], false);
+    assert!(results[2]["message"].as_str().unwrap().contains("不存在"));
+
+    let domains = app.get("/admin/api/domains").await.json();
+    let pooled = |name: &str| {
+        domains
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["root_domain"] == name)
+            .unwrap()["pooled"]
+            .clone()
+    };
+    assert_eq!(pooled("ready.com"), true);
+    assert_eq!(pooled("pending.com"), false);
+
+    // status endpoint and page
+    let status = app.get("/admin/api/plugins/cloudflare").await.json();
+    let rows = status["domains"].as_array().unwrap();
+    let ready = rows
+        .iter()
+        .find(|d| d["root_domain"] == "ready.com")
+        .unwrap();
+    assert_eq!(ready["status"], "success");
+    assert_eq!(ready["status_label"], "已成功");
+    assert_eq!(ready["at_record"], true);
+    assert_eq!(ready["wildcard_record"], true);
+    let waiting = rows
+        .iter()
+        .find(|d| d["root_domain"] == "pending.com")
+        .unwrap();
+    assert_eq!(waiting["status_label"], "等待切换 NS");
+    assert_eq!(waiting["ns_records"][0], "ada.ns.cloudflare.com");
+
+    let page = app.get("/admin/cloudflare").await.text;
+    for word in [
+        "环境变量",
+        "ada.ns.cloudflare.com",
+        "等待切换 NS",
+        "已成功",
+        "接入选中的域名",
+        "边缘证书",
+    ] {
+        assert!(page.contains(word), "Cloudflare 页缺少「{}」", word);
+    }
+
+    // the secrets are never in the status
+    assert!(!status.to_string().contains("test-token"));
+}
+
+#[tokio::test]
+async fn cloudflare_status_lists_the_variables_but_never_their_secrets() {
+    let app = App::new("cf-status").await;
+    let status = app.get("/admin/api/plugins/cloudflare").await.json();
+    let vars = status["config"]["variables"].as_array().unwrap();
+    assert_eq!(vars.len(), 4);
+    let names: Vec<&str> = vars.iter().map(|v| v["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "MULTIHOP_SOURCE_IP",
+            "MULTIHOP_CERT_DIR"
+        ]
+    );
+    // the token and the account ID are never echoed
+    assert_eq!(vars[0]["value"], Value::Null);
+    assert_eq!(vars[1]["value"], Value::Null);
+
+    assert_chinese_error(
+        &app.post(
+            "/admin/api/plugins/cloudflare/add",
+            json!({ "domains": [] }),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "请先选择",
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_cloudflare_domain_removes_its_records_first() {
+    let app = App::new("cf-delete").await;
+    app.add_domain("ready.com", "transit", None).await;
+    app.cf.add_zone("ready.com", "active");
+    app.post(
+        "/admin/api/plugins/cloudflare/add",
+        json!({ "domains": ["ready.com"] }),
+    )
+    .await;
+    assert_eq!(app.cf.count("delete_dns_record"), 0);
+
+    let reply = app
+        .delete("/admin/api/domains", json!({ "domains": ["ready.com"] }))
+        .await;
+    let body = reply.json();
+    assert_eq!(body["deleted_count"], 1, "{}", reply.text);
+    assert_eq!(
+        app.cf.count("delete_dns_record"),
+        2,
+        "@ 和 * 两条记录都要删"
+    );
+    assert_eq!(
+        app.get("/admin/api/domains")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn deleting_can_leave_the_cloudflare_records_alone() {
+    let app = App::new("cf-delete-record-only").await;
+    app.add_domain("ready.com", "transit", None).await;
+    app.cf.add_zone("ready.com", "active");
+    app.post(
+        "/admin/api/plugins/cloudflare/add",
+        json!({ "domains": ["ready.com"] }),
+    )
+    .await;
+
+    let reply = app
+        .delete(
+            "/admin/api/domains",
+            json!({ "domains": ["ready.com"], "only_record": true }),
+        )
+        .await;
+    assert_eq!(reply.json()["deleted_count"], 1);
+    assert_eq!(app.cf.count("delete_dns_record"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_cloudflare_delete_keeps_the_domain_and_explains_in_chinese() {
+    let app = App::new("cf-delete-fail").await;
+    app.add_domain("ready.com", "transit", None).await;
+    app.cf.add_zone("ready.com", "active");
+    app.post(
+        "/admin/api/plugins/cloudflare/add",
+        json!({ "domains": ["ready.com"] }),
+    )
+    .await;
+    {
+        let mut state = app.cf.state();
+        let ids: Vec<String> = state.records.iter().map(|(_, r)| r.id.clone()).collect();
+        state.fail_delete_ids.extend(ids);
+    }
+
+    let reply = app
+        .delete("/admin/api/domains", json!({ "domains": ["ready.com"] }))
+        .await;
+    let body = reply.json();
+    assert_eq!(body["deleted_count"], 0);
+    assert_eq!(body["success"], false);
+    let message = body["results"][0]["error"].as_str().unwrap();
+    assert!(message.contains("没有删干净"), "{}", message);
+    assert_eq!(
+        app.get("/admin/api/domains")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Overview
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn overview_counts_domains_urls_and_categories() {
+    let app = App::new("overview").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    app.add_domain("mid.com", "transit", None).await;
+    app.new_url("甲", "go.entry.com", None).await;
+    app.new_url("乙", "go.entry.com", None).await;
+    app.post("/admin/api/categories", json!({ "name": "分类一" }))
+        .await;
+
+    let page = app.get("/admin/dashboard").await.text;
+    for word in [
+        "入口域名",
+        "中转域名",
+        "出口域名",
+        "短链",
+        "分类",
+        "全局开关",
+        "调度开关",
+        "最近监测结果",
+        "已入池 0",
+    ] {
+        assert!(page.contains(word), "概览缺少「{}」", word);
+    }
+    assert!(page.contains("<b>2</b><small>全部短链</small>"));
+    assert!(page.contains("<b>1</b><small>全部分类</small>"));
+}

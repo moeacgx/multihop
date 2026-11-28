@@ -7,8 +7,6 @@ mod storage;
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
 #[tokio::main]
 async fn main() {
@@ -38,7 +36,7 @@ async fn main() {
     let plugin_host = plugins::PluginHost::new();
 
     // Initialize core with file-based storage
-    let _core = core::Core::with_storage(storage, plugin_host);
+    let core = core::Core::with_storage(storage, plugin_host);
 
     tracing::info!("Core initialized with persistent storage");
 
@@ -55,15 +53,8 @@ async fn main() {
 
     tracing::info!("Admin user configured: {}", admin_username);
 
-    // Reopen storage for admin interface
-    let admin_storage =
-        storage::Storage::open(&storage_path).expect("Failed to open storage for admin");
-
-    // Create app state
-    let app_state = admin::handlers::AppState {
-        storage: Arc::new(Mutex::new(admin_storage)),
-        auth,
-    };
+    // Create app state; the admin backend shares the core
+    let app_state = admin::handlers::AppState::new(core, auth);
 
     // Create router
     let app = admin::create_admin_router(app_state);
@@ -605,8 +596,6 @@ mod admin_integration_tests {
     use crate::storage::Storage;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use std::sync::Arc;
-    use tokio::sync::Mutex;
     use tower::ServiceExt;
 
     async fn create_test_app() -> axum::Router {
@@ -614,12 +603,8 @@ mod admin_integration_tests {
         let creds = Credentials::from_password("admin".to_string(), "testpass").unwrap();
         let auth = AdminAuth::new(Some(creds));
 
-        let state = admin::handlers::AppState {
-            storage: Arc::new(Mutex::new(storage)),
-            auth,
-        };
-
-        admin::create_admin_router(state)
+        let core = core::Core::with_storage(storage, plugins::PluginHost::new());
+        admin::create_admin_router(admin::handlers::AppState::new(core, auth))
     }
 
     #[tokio::test]
@@ -636,7 +621,9 @@ mod admin_integration_tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        // pages send a visitor who is not logged in to the login page
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()["location"], "/admin/login");
     }
 
     #[tokio::test]

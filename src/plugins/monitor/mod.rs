@@ -80,7 +80,7 @@ fn calculate_domain_status(provinces: HashMap<String, ProvinceResult>) -> (Domai
     if total == 0 {
         // Empty result should not happen in normal flow
         // (vendor returns error if no data, not empty HashMap)
-        return (DomainColor::Normal, "No provinces checked".to_string());
+        return (DomainColor::Normal, "没有检测到任何省份".to_string());
     }
 
     let mut failed_provinces = Vec::new();
@@ -110,7 +110,7 @@ fn calculate_domain_status(provinces: HashMap<String, ProvinceResult>) -> (Domai
     if failed_ratio < 2.0 / 3.0 {
         return (
             DomainColor::Normal,
-            format!("{}/{} provinces accessible", total - failed_count, total),
+            format!("{}/{} 个省份可访问", total - failed_count, total),
         );
     }
 

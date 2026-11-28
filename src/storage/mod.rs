@@ -1,7 +1,9 @@
+mod admin_ext;
 mod schema;
 mod types;
 
 pub use crate::plugins::DomainColor;
+pub use admin_ext::MonitorCheck;
 pub use types::*;
 
 use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
@@ -22,6 +24,8 @@ pub enum StorageError {
     DomainInAnotherPool(String),
     #[error("Domain already exists: {0}")]
     DomainAlreadyExists(String),
+    #[error("Short code already in use: {0}")]
+    ShortCodeTaken(String),
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;

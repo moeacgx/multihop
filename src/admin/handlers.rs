@@ -1,88 +1,182 @@
+//! Shared state, request extractors and the JSON API of the admin backend.
+//! The Cloudflare and monitor endpoints are in `plugins.rs`, the pages in `pages.rs`.
+
 use axum::{
-    extract::State,
-    response::{Html, Redirect},
-    Form, Json,
+    async_trait,
+    extract::{FromRequest, FromRequestParts, Path, Query, Request, State},
+    http::request::Parts,
+    Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower_sessions::Session;
 
-use crate::admin::{AdminAuth, AdminError};
+use crate::admin::validate;
+use crate::admin::{storage_error_message, AdminAuth, AdminError};
+use crate::core::Core;
+use crate::plugins::MonitorPlugin;
 use crate::storage::{
     CategoryRecord, DomainPool, ExitMode, PageOverride, RootDomainRecord, Storage, SwitchesRecord,
     UrlRecord,
 };
 
+use super::plugins::MonitorJob;
+
 /// Shared application state
 #[derive(Clone)]
 pub struct AppState {
-    pub storage: Arc<Mutex<Storage>>,
+    /// The core with its storage and plugin host. Handlers lock it for as short a time as they can.
+    pub core: Arc<Mutex<Core>>,
     pub auth: AdminAuth,
+    /// The monitor plugin used for manual checks. It has its own lock so a long check never
+    /// holds the core.
+    pub monitor: Arc<std::sync::Mutex<MonitorPlugin>>,
+    pub monitor_job: Arc<std::sync::Mutex<MonitorJob>>,
+    /// Refuse to start a check while `BOCE_API_KEY` is unset. Tests with a mock vendor turn it off.
+    pub require_boce_key: bool,
 }
 
-const SESSION_USER_KEY: &str = "user";
+impl AppState {
+    pub fn new(core: Core, auth: AdminAuth) -> Self {
+        Self {
+            core: Arc::new(Mutex::new(core)),
+            auth,
+            monitor: Arc::new(std::sync::Mutex::new(MonitorPlugin::new())),
+            monitor_job: Arc::new(std::sync::Mutex::new(MonitorJob::default())),
+            require_boce_key: true,
+        }
+    }
+
+    /// Use another monitor plugin (tests give it a mock vendor)
+    #[cfg(test)]
+    pub fn with_monitor(mut self, monitor: MonitorPlugin) -> Self {
+        self.monitor = Arc::new(std::sync::Mutex::new(monitor));
+        self.require_boce_key = false;
+        self
+    }
+}
+
+pub const SESSION_USER_KEY: &str = "user";
+
+/// Whether the session belongs to a logged-in admin
+pub async fn is_authenticated(session: &Session) -> bool {
+    matches!(session.get::<String>(SESSION_USER_KEY).await, Ok(Some(_)))
+}
 
 /// Check if user is authenticated from session
 pub async fn require_auth(session: &Session) -> Result<(), AdminError> {
-    session
-        .get::<String>(SESSION_USER_KEY)
-        .await
-        .map_err(|_| AdminError::Auth("Session error".to_string()))?
-        .ok_or_else(|| AdminError::Auth("Not authenticated".to_string()))
-        .map(|_| ())
+    if is_authenticated(session).await {
+        Ok(())
+    } else {
+        Err(AdminError::Auth("请先登录".to_string()))
+    }
+}
+
+/// Extractor that rejects the request with 401 before the body is read when nobody is logged in
+pub struct Authed;
+
+#[async_trait]
+impl<S: Send + Sync> FromRequestParts<S> for Authed {
+    type Rejection = AdminError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(|_| AdminError::Auth("会话不可用，请重新登录".to_string()))?;
+        require_auth(&session).await?;
+        Ok(Authed)
+    }
+}
+
+/// JSON body extractor whose rejection is a Chinese JSON error
+pub struct ApiJson<T>(pub T);
+
+#[async_trait]
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
+    type Rejection = AdminError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(ApiJson(value)),
+            Err(_) => Err(AdminError::InvalidInput(
+                "请求内容格式不正确，请检查填写的各项".to_string(),
+            )),
+        }
+    }
 }
 
 // ============================================================================
-// Login handlers
+// Domain pools
 // ============================================================================
 
-pub async fn login_page() -> Html<&'static str> {
-    Html(crate::admin::templates::LOGIN_PAGE)
+/// A root domain as the admin sees it: the pool record plus monitor and Cloudflare state
+#[derive(Debug, Serialize)]
+pub struct DomainView {
+    pub root_domain: String,
+    pub pool: String,
+    pub prefix: Option<String>,
+    pub note: Option<String>,
+    pub color: Option<String>,
+    pub reason: Option<String>,
+    pub pooled: bool,
+    /// Unix seconds of the last monitor check
+    pub last_checked: Option<i64>,
+    /// Status code of the last Cloudflare add attempt
+    pub cloudflare_status: Option<String>,
+}
+
+pub fn build_domain_views(
+    storage: &Storage,
+    pool: Option<DomainPool>,
+) -> Result<Vec<DomainView>, AdminError> {
+    let records = match pool {
+        Some(pool) => storage.list_domains_by_pool(pool)?,
+        None => storage.list_all_domains()?,
+    };
+    let checked = storage.last_check_times()?;
+    let cloudflare: HashMap<String, String> = storage
+        .list_cloudflare_metadata()?
+        .into_iter()
+        .map(|m| (m.root_domain, m.status))
+        .collect();
+    Ok(records
+        .into_iter()
+        .map(|r: RootDomainRecord| DomainView {
+            last_checked: checked.get(&r.root_domain).copied(),
+            cloudflare_status: cloudflare.get(&r.root_domain).cloned(),
+            root_domain: r.root_domain,
+            pool: r.pool.to_string(),
+            prefix: r.prefix,
+            note: r.note,
+            color: r.color.map(|c| c.to_string()),
+            reason: r.reason,
+            pooled: r.pooled,
+        })
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]
-pub struct LoginForm {
-    username: String,
-    password: String,
+pub struct ListDomainsQuery {
+    pub pool: Option<String>,
 }
 
-pub async fn login_post(
+pub async fn list_domains(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    Form(form): Form<LoginForm>,
-) -> Result<Redirect, AdminError> {
-    state
-        .auth
-        .verify(&form.username, &form.password)
-        .await
-        .map_err(AdminError::Auth)?;
-
-    session
-        .insert(SESSION_USER_KEY, form.username)
-        .await
-        .map_err(|_| AdminError::Auth("Failed to create session".to_string()))?;
-
-    Ok(Redirect::to("/admin/dashboard"))
+    Query(query): Query<ListDomainsQuery>,
+) -> Result<Json<Vec<DomainView>>, AdminError> {
+    let pool =
+        match query.pool.as_deref() {
+            None | Some("") => None,
+            Some(p) => Some(p.parse::<DomainPool>().map_err(|_| {
+                AdminError::InvalidInput("域名池只能是入口、中转或出口".to_string())
+            })?),
+        };
+    let core = state.core.lock().await;
+    Ok(Json(build_domain_views(core.storage(), pool)?))
 }
-
-pub async fn logout(session: Session) -> Redirect {
-    let _ = session.delete().await;
-    Redirect::to("/admin/login")
-}
-
-// ============================================================================
-// Dashboard
-// ============================================================================
-
-pub async fn dashboard(session: Session) -> Result<Html<String>, AdminError> {
-    require_auth(&session).await?;
-    Ok(Html(crate::admin::templates::dashboard_page()))
-}
-
-// ============================================================================
-// Domain pool handlers
-// ============================================================================
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AddDomainRequest {
@@ -94,41 +188,53 @@ pub struct AddDomainRequest {
 
 #[derive(Debug, Serialize)]
 pub struct AddDomainResult {
+    pub root_domain: String,
     pub success: bool,
     pub error: Option<String>,
 }
 
-pub async fn add_domain(
-    State(state): State<AppState>,
-    session: Session,
-    Json(req): Json<AddDomainRequest>,
-) -> Result<Json<AddDomainResult>, AdminError> {
-    require_auth(&session).await?;
-    let pool = req
-        .pool
-        .parse::<DomainPool>()
-        .map_err(|_| AdminError::InvalidInput("Invalid pool".to_string()))?;
-
-    let domain = RootDomainRecord {
-        root_domain: req.root_domain,
-        pool,
-        prefix: req.prefix,
-        note: req.note,
-        color: None,
-        reason: None,
-        pooled: false,
-    };
-
-    let mut storage = state.storage.lock().await;
-    match storage.add_domain(domain) {
-        Ok(_) => Ok(Json(AddDomainResult {
+fn add_one_domain(storage: &mut Storage, req: &AddDomainRequest) -> AddDomainResult {
+    let outcome = validate::new_domain_record(
+        &req.root_domain,
+        &req.pool,
+        req.prefix.as_deref(),
+        req.note.as_deref(),
+    )
+    .and_then(|record| {
+        let root = record.root_domain.clone();
+        storage
+            .add_domain(record)
+            .map(|_| root)
+            .map_err(|e| storage_error_message(&e))
+    });
+    match outcome {
+        Ok(root) => AddDomainResult {
+            root_domain: root,
             success: true,
             error: None,
-        })),
-        Err(e) => Ok(Json(AddDomainResult {
+        },
+        Err(message) => AddDomainResult {
+            root_domain: req.root_domain.trim().to_string(),
             success: false,
-            error: Some(e.to_string()),
-        })),
+            error: Some(message),
+        },
+    }
+}
+
+pub async fn add_domain(
+    _auth: Authed,
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<AddDomainRequest>,
+) -> Result<Json<AddDomainResult>, AdminError> {
+    let mut core = state.core.lock().await;
+    let result = add_one_domain(core.storage_mut(), &req);
+    match result.error {
+        Some(message) => Err(if message.contains("已经在") {
+            AdminError::Conflict(message)
+        } else {
+            AdminError::InvalidInput(message)
+        }),
+        None => Ok(Json(result)),
     }
 }
 
@@ -140,109 +246,265 @@ pub struct BatchAddDomainsRequest {
 #[derive(Debug, Serialize)]
 pub struct BatchAddDomainsResult {
     pub results: Vec<AddDomainResult>,
+    pub added: usize,
+    pub failed: usize,
 }
 
+/// Every line is judged on its own: a bad line never stops the others
 pub async fn batch_add_domains(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    Json(req): Json<BatchAddDomainsRequest>,
+    ApiJson(req): ApiJson<BatchAddDomainsRequest>,
 ) -> Result<Json<BatchAddDomainsResult>, AdminError> {
-    require_auth(&session).await?;
-    let domains: Result<Vec<RootDomainRecord>, AdminError> = req
+    if req.domains.is_empty() {
+        return Err(AdminError::InvalidInput(
+            "没有可添加的域名，请先填写".to_string(),
+        ));
+    }
+    let mut core = state.core.lock().await;
+    let results: Vec<AddDomainResult> = req
         .domains
-        .into_iter()
-        .map(|d| {
-            let pool = d.pool.parse::<DomainPool>().map_err(|_| {
-                AdminError::InvalidInput(format!("Invalid pool for domain {}", d.root_domain))
-            })?;
-
-            Ok(RootDomainRecord {
-                root_domain: d.root_domain,
-                pool,
-                prefix: d.prefix,
-                note: d.note,
-                color: None,
-                reason: None,
-                pooled: false,
-            })
-        })
+        .iter()
+        .map(|d| add_one_domain(core.storage_mut(), d))
         .collect();
-
-    let domains = domains?;
-    let mut storage = state.storage.lock().await;
-    let batch_results = storage.add_domains_batch(domains);
-
-    let results = batch_results
-        .into_iter()
-        .map(|r| match r {
-            Ok(_) => AddDomainResult {
-                success: true,
-                error: None,
-            },
-            Err(e) => AddDomainResult {
-                success: false,
-                error: Some(e.to_string()),
-            },
-        })
-        .collect();
-
-    Ok(Json(BatchAddDomainsResult { results }))
+    let added = results.iter().filter(|r| r.success).count();
+    Ok(Json(BatchAddDomainsResult {
+        failed: results.len() - added,
+        added,
+        results,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct DeleteDomainsRequest {
     pub domains: Vec<String>,
+    /// Remove only the pool record and leave the Cloudflare records alone
+    #[serde(default)]
+    pub only_record: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeleteDomainResult {
+    pub root_domain: String,
+    pub removed: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct DeleteDomainsResult {
     pub success: bool,
     pub deleted_count: usize,
-    pub error: Option<String>,
+    pub results: Vec<DeleteDomainResult>,
 }
 
-pub async fn delete_domains(
-    State(state): State<AppState>,
-    session: Session,
-    Json(req): Json<DeleteDomainsRequest>,
-) -> Result<Json<DeleteDomainsResult>, AdminError> {
-    require_auth(&session).await?;
-    let mut storage = state.storage.lock().await;
-    match storage.delete_domains(&req.domains) {
-        Ok(count) => Ok(Json(DeleteDomainsResult {
-            success: true,
-            deleted_count: count,
-            error: None,
-        })),
-        Err(e) => Ok(Json(DeleteDomainsResult {
-            success: false,
-            deleted_count: 0,
-            error: Some(e.to_string()),
-        })),
+fn delete_one_domain(core: &mut Core, root_domain: &str, only_record: bool) -> DeleteDomainResult {
+    let done = |removed: bool, error: Option<String>| DeleteDomainResult {
+        root_domain: root_domain.to_string(),
+        removed,
+        error,
+    };
+    if let Err(e) = core.storage().get_domain(root_domain) {
+        return done(false, Some(storage_error_message(&e)));
+    }
+    let has_cloudflare = !only_record
+        && matches!(
+            core.storage().get_cloudflare_metadata(root_domain),
+            Ok(Some(_))
+        );
+    if has_cloudflare {
+        let outcome = core.delete_cloudflare_domain(root_domain);
+        return if outcome.removed {
+            done(true, None)
+        } else {
+            done(
+                false,
+                Some(format!(
+                    "Cloudflare 记录没有删干净，域名已保留，可以稍后重试。详情：{}",
+                    outcome.reason.unwrap_or_default()
+                )),
+            )
+        };
+    }
+    match core
+        .storage_mut()
+        .delete_domains(&[root_domain.to_string()])
+    {
+        Ok(_) => done(true, None),
+        Err(e) => done(false, Some(storage_error_message(&e))),
     }
 }
 
-pub async fn list_domains(
+/// Delete several root domains, each on its own. A domain that has Cloudflare records gets them
+/// removed through the plugin first (see `docs/plugins/cloudflare.md`); the pool record only
+/// goes when that worked.
+pub async fn delete_domains(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-) -> Result<Json<Vec<RootDomainRecord>>, AdminError> {
-    require_auth(&session).await?;
-    // For now, return all domains from entry pool
-    let storage = state.storage.lock().await;
-    let domains = storage.list_domains_by_pool(DomainPool::Entry)?;
-    Ok(Json(domains))
+    ApiJson(req): ApiJson<DeleteDomainsRequest>,
+) -> Result<Json<DeleteDomainsResult>, AdminError> {
+    if req.domains.is_empty() {
+        return Err(AdminError::InvalidInput("请先选择要删除的域名".to_string()));
+    }
+    let guard = state.core.clone().lock_owned().await;
+    let only_record = req.only_record;
+    let domains = req.domains;
+    // the Cloudflare calls block, so keep them off the async workers
+    let results = tokio::task::spawn_blocking(move || {
+        let mut core = guard;
+        domains
+            .iter()
+            .map(|d| delete_one_domain(&mut core, d.trim(), only_record))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| AdminError::Conflict("删除过程异常中断，请刷新页面确认结果".to_string()))?;
+    let deleted_count = results.iter().filter(|r| r.removed).count();
+    Ok(Json(DeleteDomainsResult {
+        success: deleted_count == results.len(),
+        deleted_count,
+        results,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDomainRequest {
+    pub note: Option<String>,
+}
+
+/// Change the note of a root domain. The pool and the entry prefix stay as they are.
+pub async fn update_domain(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(root_domain): Path<String>,
+    ApiJson(req): ApiJson<UpdateDomainRequest>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let note = validate::clean_note(req.note.as_deref()).map_err(AdminError::InvalidInput)?;
+    let mut core = state.core.lock().await;
+    core.storage_mut().update_domain_note(&root_domain, note)?;
+    Ok(Json(serde_json::json!({ "success": true })))
 }
 
 // ============================================================================
-// URL handlers
+// URLs
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-pub struct CreateUrlRequest {
+#[derive(Debug, Serialize)]
+pub struct CategoryRef {
+    pub id: i64,
+    pub name: String,
+}
+
+/// A short link as the admin sees it
+#[derive(Debug, Serialize)]
+pub struct UrlView {
+    pub id: i64,
     pub name: String,
     pub link: String,
     pub note: Option<String>,
     pub entry_domain: String,
+    pub short_code: Option<String>,
+    /// The final address people open: `https://前缀.入口域名/短码`
+    pub short_url: Option<String>,
+    pub transit_layers: i32,
+    pub exit_mode: String,
+    pub transit_page_override: String,
+    pub exit_page_override: String,
+    pub categories: Vec<CategoryRef>,
+}
+
+pub fn short_url(entry_host: &str, short_code: &str) -> String {
+    format!("https://{}/{}", entry_host, short_code)
+}
+
+fn to_url_view(
+    url: UrlRecord,
+    codes: &HashMap<i64, (String, String)>,
+    categories: &mut HashMap<i64, Vec<CategoryRecord>>,
+) -> UrlView {
+    let id = url.id.unwrap_or_default();
+    let code = codes.get(&id);
+    UrlView {
+        id,
+        short_code: code.map(|(_, c)| c.clone()),
+        short_url: code.map(|(host, c)| short_url(host, c)),
+        categories: categories
+            .remove(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| CategoryRef {
+                id: c.id.unwrap_or_default(),
+                name: c.name,
+            })
+            .collect(),
+        name: url.name,
+        link: url.link,
+        note: url.note,
+        entry_domain: url.entry_domain,
+        transit_layers: url.transit_layers,
+        exit_mode: url.exit_mode.to_string(),
+        transit_page_override: url.transit_page_override.to_string(),
+        exit_page_override: url.exit_page_override.to_string(),
+    }
+}
+
+pub fn build_url_views(
+    storage: &Storage,
+    only_category: Option<i64>,
+) -> Result<Vec<UrlView>, AdminError> {
+    let urls = match only_category {
+        Some(id) => {
+            storage.get_category(id)?;
+            storage.get_category_urls(id)?
+        }
+        None => storage.list_urls()?,
+    };
+    let codes = storage.short_code_map()?;
+    let mut categories = storage.url_category_map()?;
+    Ok(urls
+        .into_iter()
+        .map(|u| to_url_view(u, &codes, &mut categories))
+        .collect())
+}
+
+pub fn build_url_view(storage: &Storage, id: i64) -> Result<UrlView, AdminError> {
+    let url = storage.get_url(id)?;
+    let codes = storage.short_code_map()?;
+    let mut categories = storage.url_category_map()?;
+    Ok(to_url_view(url, &codes, &mut categories))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListUrlsQuery {
+    pub category: Option<i64>,
+}
+
+pub async fn list_urls(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Query(query): Query<ListUrlsQuery>,
+) -> Result<Json<Vec<UrlView>>, AdminError> {
+    let core = state.core.lock().await;
+    Ok(Json(build_url_views(core.storage(), query.category)?))
+}
+
+pub async fn get_url(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<UrlView>, AdminError> {
+    let core = state.core.lock().await;
+    Ok(Json(build_url_view(core.storage(), id)?))
+}
+
+/// Body of create and update. On update a missing `categories` leaves the categories alone and
+/// a missing `short_code` keeps the current one.
+#[derive(Debug, Deserialize)]
+pub struct UrlRequest {
+    pub name: String,
+    pub link: String,
+    pub note: Option<String>,
+    pub entry_domain: String,
+    pub short_code: Option<String>,
     pub transit_layers: Option<i32>,
     pub exit_mode: Option<String>,
     pub transit_page_override: Option<String>,
@@ -250,135 +512,201 @@ pub struct CreateUrlRequest {
     pub categories: Option<Vec<i64>>,
 }
 
-pub async fn create_url(
-    State(state): State<AppState>,
-    session: Session,
-    Json(req): Json<CreateUrlRequest>,
-) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
-    let exit_mode = req
-        .exit_mode
-        .as_deref()
-        .unwrap_or("direct")
-        .parse::<ExitMode>()
-        .map_err(|_| AdminError::InvalidInput("Invalid exit mode".to_string()))?;
+fn parse_choice<T: std::str::FromStr>(
+    value: Option<&str>,
+    default: &str,
+    what: &str,
+) -> Result<T, AdminError> {
+    value
+        .filter(|v| !v.is_empty())
+        .unwrap_or(default)
+        .parse::<T>()
+        .map_err(|_| AdminError::InvalidInput(format!("{}的取值不正确", what)))
+}
 
-    let transit_page_override = req
-        .transit_page_override
-        .as_deref()
-        .unwrap_or("follow")
-        .parse::<PageOverride>()
-        .map_err(|_| AdminError::InvalidInput("Invalid transit page override".to_string()))?;
+/// The fields of a request after validation
+struct ValidUrl {
+    record: UrlRecord,
+    short_code: Option<String>,
+}
 
-    let exit_page_override = req
-        .exit_page_override
-        .as_deref()
-        .unwrap_or("follow")
-        .parse::<PageOverride>()
-        .map_err(|_| AdminError::InvalidInput("Invalid exit page override".to_string()))?;
+fn validate_url_request(
+    storage: &Storage,
+    id: Option<i64>,
+    req: &UrlRequest,
+) -> Result<ValidUrl, AdminError> {
+    let bad = AdminError::InvalidInput;
+    let name = validate::name(&req.name, "名称").map_err(bad)?;
+    let link = validate::target_link(&req.link).map_err(AdminError::InvalidInput)?;
+    let note = validate::clean_note(req.note.as_deref()).map_err(AdminError::InvalidInput)?;
+    let transit_layers =
+        validate::transit_layers(req.transit_layers).map_err(AdminError::InvalidInput)?;
 
-    let url = UrlRecord {
-        id: None,
-        name: req.name,
-        link: req.link,
-        note: req.note,
-        entry_domain: req.entry_domain,
-        transit_layers: req.transit_layers.unwrap_or(2),
-        exit_mode,
-        transit_page_override,
-        exit_page_override,
-    };
-
-    let mut storage = state.storage.lock().await;
-    let url_id = storage.create_url(url)?;
-
-    // Add to categories if specified
-    if let Some(category_ids) = req.categories {
-        for cat_id in category_ids {
-            storage.add_url_to_category(url_id, cat_id)?;
-        }
+    // the entry must be a host of the entry pool: 前缀.入口根域名
+    let entry_domain = req.entry_domain.trim().to_ascii_lowercase();
+    if entry_domain.is_empty() {
+        return Err(AdminError::InvalidInput("请选择入口域名".to_string()));
+    }
+    let entries = storage.list_domains_by_pool(DomainPool::Entry)?;
+    let known = entries.iter().any(|e| {
+        e.prefix
+            .as_deref()
+            .map(|p| format!("{}.{}", p, e.root_domain) == entry_domain)
+            .unwrap_or(false)
+    });
+    if !known {
+        return Err(AdminError::InvalidInput(format!(
+            "入口域名「{}」不在入口池里，请先到域名池添加",
+            entry_domain
+        )));
     }
 
-    Ok(Json(serde_json::json!({ "id": url_id })))
+    let short_code = match req.short_code.as_deref().map(str::trim) {
+        Some(code) if !code.is_empty() => {
+            Some(validate::short_code(code).map_err(AdminError::InvalidInput)?)
+        }
+        _ => None,
+    };
+
+    Ok(ValidUrl {
+        record: UrlRecord {
+            id,
+            name,
+            link,
+            note,
+            entry_domain,
+            transit_layers,
+            exit_mode: parse_choice::<ExitMode>(req.exit_mode.as_deref(), "direct", "出口方式")?,
+            transit_page_override: parse_choice::<PageOverride>(
+                req.transit_page_override.as_deref(),
+                "follow",
+                "中转页面设置",
+            )?,
+            exit_page_override: parse_choice::<PageOverride>(
+                req.exit_page_override.as_deref(),
+                "follow",
+                "出口页面设置",
+            )?,
+        },
+        short_code,
+    })
 }
 
-pub async fn list_urls(
-    State(state): State<AppState>,
-    session: Session,
-) -> Result<Json<Vec<UrlRecord>>, AdminError> {
-    require_auth(&session).await?;
-    let storage = state.storage.lock().await;
-    let urls = storage.list_urls()?;
-    Ok(Json(urls))
+fn check_categories_exist(storage: &Storage, ids: &[i64]) -> Result<(), AdminError> {
+    for id in ids {
+        storage.get_category(*id)?;
+    }
+    Ok(())
 }
 
-pub async fn delete_url(
+pub async fn create_url(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    axum::extract::Path(id): axum::extract::Path<i64>,
+    ApiJson(req): ApiJson<UrlRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
-    let mut storage = state.storage.lock().await;
-    storage.delete_url(id)?;
+    let mut core = state.core.lock().await;
+    let storage = core.storage_mut();
+    let valid = validate_url_request(storage, None, &req)?;
+    if let Some(ids) = &req.categories {
+        check_categories_exist(storage, ids)?;
+    }
 
-    Ok(Json(serde_json::json!({ "success": true })))
-}
+    // an empty short code is generated; a given one must be free on this entry
+    let host = valid.record.entry_domain.clone();
+    let code = match valid.short_code {
+        Some(code) => {
+            if storage.short_code_taken(&host, &code, None)? {
+                return Err(AdminError::Conflict(format!(
+                    "短码「{}」在入口 {} 上已被另一条短链使用",
+                    code, host
+                )));
+            }
+            code
+        }
+        None => {
+            let mut code = validate::random_short_code();
+            while storage.short_code_taken(&host, &code, None)? {
+                code = validate::random_short_code();
+            }
+            code
+        }
+    };
 
-#[derive(Debug, Deserialize)]
-pub struct UpdateUrlRequest {
-    pub name: String,
-    pub link: String,
-    pub note: Option<String>,
-    pub entry_domain: String,
-    pub transit_layers: Option<i32>,
-    pub exit_mode: Option<String>,
-    pub transit_page_override: Option<String>,
-    pub exit_page_override: Option<String>,
+    let url_id = storage.create_url(valid.record)?;
+    let finish = (|| -> Result<(), AdminError> {
+        storage.assign_short_code(url_id, &host, &code)?;
+        if let Some(ids) = &req.categories {
+            storage.set_url_categories(url_id, ids)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = finish {
+        // do not leave a short link without its code behind
+        let _ = storage.delete_url(url_id);
+        return Err(e);
+    }
+
+    Ok(Json(serde_json::json!({
+        "id": url_id,
+        "short_code": code,
+        "short_url": short_url(&host, &code),
+    })))
 }
 
 pub async fn update_url(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    axum::extract::Path(id): axum::extract::Path<i64>,
-    Json(req): Json<UpdateUrlRequest>,
+    Path(id): Path<i64>,
+    ApiJson(req): ApiJson<UrlRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
-    let exit_mode = req
-        .exit_mode
-        .as_deref()
-        .unwrap_or("direct")
-        .parse::<ExitMode>()
-        .map_err(|_| AdminError::InvalidInput("Invalid exit mode".to_string()))?;
+    let mut core = state.core.lock().await;
+    let storage = core.storage_mut();
+    storage.get_url(id)?;
+    let valid = validate_url_request(storage, Some(id), &req)?;
+    if let Some(ids) = &req.categories {
+        check_categories_exist(storage, ids)?;
+    }
 
-    let transit_page_override = req
-        .transit_page_override
-        .as_deref()
-        .unwrap_or("follow")
-        .parse::<PageOverride>()
-        .map_err(|_| AdminError::InvalidInput("Invalid transit page override".to_string()))?;
-
-    let exit_page_override = req
-        .exit_page_override
-        .as_deref()
-        .unwrap_or("follow")
-        .parse::<PageOverride>()
-        .map_err(|_| AdminError::InvalidInput("Invalid exit page override".to_string()))?;
-
-    let url = UrlRecord {
-        id: Some(id),
-        name: req.name,
-        link: req.link,
-        note: req.note,
-        entry_domain: req.entry_domain,
-        transit_layers: req.transit_layers.unwrap_or(2),
-        exit_mode,
-        transit_page_override,
-        exit_page_override,
+    let host = valid.record.entry_domain.clone();
+    let old = storage.get_url_short_code(id)?;
+    // no code given: keep the current one (on the new entry if it moved), or make one
+    let code = match (valid.short_code, &old) {
+        (Some(code), _) => code,
+        (None, Some((_, code))) => code.clone(),
+        (None, None) => {
+            let mut code = validate::random_short_code();
+            while storage.short_code_taken(&host, &code, Some(id))? {
+                code = validate::random_short_code();
+            }
+            code
+        }
     };
+    if storage.short_code_taken(&host, &code, Some(id))? {
+        return Err(AdminError::Conflict(format!(
+            "短码「{}」在入口 {} 上已被另一条短链使用",
+            code, host
+        )));
+    }
 
-    let mut storage = state.storage.lock().await;
-    storage.update_url(url)?;
+    storage.update_url(valid.record)?;
+    storage.assign_short_code(id, &host, &code)?;
+    if let Some(ids) = &req.categories {
+        storage.set_url_categories(id, ids)?;
+    }
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "short_code": code,
+        "short_url": short_url(&host, &code),
+    })))
+}
 
+pub async fn delete_url(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let mut core = state.core.lock().await;
+    core.storage_mut().delete_url(id)?;
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
@@ -388,108 +716,176 @@ pub struct UrlCategoryRequest {
 }
 
 pub async fn add_url_to_category(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    axum::extract::Path(url_id): axum::extract::Path<i64>,
-    Json(req): Json<UrlCategoryRequest>,
+    Path(url_id): Path<i64>,
+    ApiJson(req): ApiJson<UrlCategoryRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
-    let mut storage = state.storage.lock().await;
+    let mut core = state.core.lock().await;
+    let storage = core.storage_mut();
+    storage.get_url(url_id)?;
+    storage.get_category(req.category_id)?;
     storage.add_url_to_category(url_id, req.category_id)?;
-
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
 pub async fn remove_url_from_category(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    axum::extract::Path((url_id, category_id)): axum::extract::Path<(i64, i64)>,
+    Path((url_id, category_id)): Path<(i64, i64)>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
-    let mut storage = state.storage.lock().await;
-    storage.remove_url_from_category(url_id, category_id)?;
-
+    let mut core = state.core.lock().await;
+    core.storage_mut()
+        .remove_url_from_category(url_id, category_id)?;
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
 pub async fn get_url_categories(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    axum::extract::Path(url_id): axum::extract::Path<i64>,
+    Path(url_id): Path<i64>,
 ) -> Result<Json<Vec<CategoryRecord>>, AdminError> {
-    require_auth(&session).await?;
-    let storage = state.storage.lock().await;
-    let categories = storage.get_url_categories(url_id)?;
-    Ok(Json(categories))
+    let core = state.core.lock().await;
+    core.storage().get_url(url_id)?;
+    Ok(Json(core.storage().get_url_categories(url_id)?))
 }
 
 // ============================================================================
-// Category handlers
+// Categories
 // ============================================================================
 
+#[derive(Debug, Serialize)]
+pub struct CategoryView {
+    pub id: i64,
+    pub name: String,
+    pub note: Option<String>,
+    pub url_count: i64,
+}
+
+pub fn build_category_views(storage: &Storage) -> Result<Vec<CategoryView>, AdminError> {
+    let counts = storage.category_url_counts()?;
+    Ok(storage
+        .list_categories()?
+        .into_iter()
+        .map(|c| {
+            let id = c.id.unwrap_or_default();
+            CategoryView {
+                id,
+                name: c.name,
+                note: c.note,
+                url_count: counts.get(&id).copied().unwrap_or(0),
+            }
+        })
+        .collect())
+}
+
 #[derive(Debug, Deserialize)]
-pub struct CreateCategoryRequest {
+pub struct CategoryRequest {
     pub name: String,
     pub note: Option<String>,
 }
 
 pub async fn create_category(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    Json(req): Json<CreateCategoryRequest>,
+    ApiJson(req): ApiJson<CategoryRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
-    let mut storage = state.storage.lock().await;
-    let cat_id = storage.create_category(req.name, req.note)?;
+    let name = validate::name(&req.name, "分类名称").map_err(AdminError::InvalidInput)?;
+    let note = validate::clean_note(req.note.as_deref()).map_err(AdminError::InvalidInput)?;
+    let mut core = state.core.lock().await;
+    let id = core
+        .storage_mut()
+        .create_category(name, note)
+        .map_err(category_name_error)?;
+    Ok(Json(serde_json::json!({ "id": id })))
+}
 
-    Ok(Json(serde_json::json!({ "id": cat_id })))
+/// A duplicate category name is the only unique constraint a category can hit
+fn category_name_error(err: crate::storage::StorageError) -> AdminError {
+    match &err {
+        crate::storage::StorageError::Database(e)
+            if e.to_string().contains("UNIQUE constraint failed") =>
+        {
+            AdminError::Conflict("已经有同名的分类，请换一个名称".to_string())
+        }
+        _ => AdminError::Storage(err),
+    }
 }
 
 pub async fn list_categories(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-) -> Result<Json<Vec<CategoryRecord>>, AdminError> {
-    require_auth(&session).await?;
-    let storage = state.storage.lock().await;
-    let categories = storage.list_categories()?;
-    Ok(Json(categories))
+) -> Result<Json<Vec<CategoryView>>, AdminError> {
+    let core = state.core.lock().await;
+    Ok(Json(build_category_views(core.storage())?))
+}
+
+pub async fn update_category(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    ApiJson(req): ApiJson<CategoryRequest>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let name = validate::name(&req.name, "分类名称").map_err(AdminError::InvalidInput)?;
+    let note = validate::clean_note(req.note.as_deref()).map_err(AdminError::InvalidInput)?;
+    let mut core = state.core.lock().await;
+    core.storage_mut()
+        .update_category(id, name, note)
+        .map_err(category_name_error)?;
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+pub async fn delete_category(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let mut core = state.core.lock().await;
+    core.storage_mut().delete_category(id)?;
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+pub async fn get_category_urls(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<UrlView>>, AdminError> {
+    let core = state.core.lock().await;
+    Ok(Json(build_url_views(core.storage(), Some(id))?))
 }
 
 // ============================================================================
-// Switch handlers
+// Switches
 // ============================================================================
 
 pub async fn get_switches(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
 ) -> Result<Json<SwitchesRecord>, AdminError> {
-    require_auth(&session).await?;
-    let storage = state.storage.lock().await;
-    let switches = storage.get_switches()?;
-    Ok(Json(switches))
+    let core = state.core.lock().await;
+    Ok(Json(core.storage().get_switches()?))
 }
 
+/// Only the switches that are present change
 #[derive(Debug, Deserialize)]
 pub struct UpdateSwitchesRequest {
-    pub dispatch: bool,
-    pub transit_page: bool,
-    pub exit_page: bool,
+    pub dispatch: Option<bool>,
+    pub transit_page: Option<bool>,
+    pub exit_page: Option<bool>,
 }
 
 pub async fn update_switches(
+    _auth: Authed,
     State(state): State<AppState>,
-    session: Session,
-    Json(req): Json<UpdateSwitchesRequest>,
-) -> Result<Json<serde_json::Value>, AdminError> {
-    require_auth(&session).await?;
+    ApiJson(req): ApiJson<UpdateSwitchesRequest>,
+) -> Result<Json<SwitchesRecord>, AdminError> {
+    let mut core = state.core.lock().await;
+    let current = core.storage().get_switches()?;
     let switches = SwitchesRecord {
-        dispatch: req.dispatch,
-        transit_page: req.transit_page,
-        exit_page: req.exit_page,
+        dispatch: req.dispatch.unwrap_or(current.dispatch),
+        transit_page: req.transit_page.unwrap_or(current.transit_page),
+        exit_page: req.exit_page.unwrap_or(current.exit_page),
     };
-
-    let mut storage = state.storage.lock().await;
-    storage.update_switches(switches)?;
-
-    Ok(Json(serde_json::json!({ "success": true })))
+    core.storage_mut().update_switches(switches.clone())?;
+    Ok(Json(switches))
 }

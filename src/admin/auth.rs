@@ -74,7 +74,7 @@ impl AdminAuth {
             if let Some(attempt) = attempts.get(username) {
                 if let Some(blocked_until) = attempt.blocked_until {
                     if Instant::now() < blocked_until {
-                        return Err("Too many failed attempts. Please try again later.".to_string());
+                        return Err("登录失败次数过多，请稍后再试".to_string());
                     }
                 }
             }
@@ -83,17 +83,17 @@ impl AdminAuth {
         // Verify credentials
         let creds = self.credentials.read().await;
         let Some(ref stored_creds) = *creds else {
-            return Err("Admin not configured".to_string());
+            return Err("管理员账号尚未配置".to_string());
         };
 
         if stored_creds.username != username {
             self.record_failed_attempt(username).await;
-            return Err("Invalid username or password".to_string());
+            return Err("用户名或密码错误".to_string());
         }
 
         if !stored_creds.verify_password(password) {
             self.record_failed_attempt(username).await;
-            return Err("Invalid username or password".to_string());
+            return Err("用户名或密码错误".to_string());
         }
 
         // Success - clear failed attempts
@@ -167,12 +167,12 @@ mod tests {
         // 6th attempt should be blocked
         let result = auth.verify("admin", "wrong").await;
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Too many failed attempts"));
+        assert!(result.unwrap_err().contains("登录失败次数过多"));
 
         // Even correct password should be blocked
         let result = auth.verify("admin", "secret123").await;
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Too many failed attempts"));
+        assert!(result.unwrap_err().contains("登录失败次数过多"));
     }
 
     #[tokio::test]
