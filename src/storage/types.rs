@@ -34,6 +34,7 @@ impl FromStr for DomainPool {
 
 /// Exit mode for a URL
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // Public API used in tests
 pub enum ExitMode {
     #[default]
     DirectJump,
@@ -62,6 +63,7 @@ impl FromStr for ExitMode {
 
 /// Page override setting (three-way)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // Public API used in tests
 pub enum PageOverride {
     #[default]
     FollowGlobal,
@@ -93,6 +95,7 @@ impl FromStr for PageOverride {
 
 /// Root domain record in a pool
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Public API used in tests
 pub struct RootDomainRecord {
     pub root_domain: String,
     pub pool: DomainPool,
@@ -105,6 +108,7 @@ pub struct RootDomainRecord {
 
 /// URL record
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Public API used in tests
 pub struct UrlRecord {
     pub id: Option<i64>,
     pub name: String,
@@ -119,6 +123,7 @@ pub struct UrlRecord {
 
 /// Category record
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Public API used in tests
 pub struct CategoryRecord {
     pub id: Option<i64>,
     pub name: String,
@@ -127,6 +132,7 @@ pub struct CategoryRecord {
 
 /// Global switches record
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Public API used in tests
 pub struct SwitchesRecord {
     pub dispatch: bool,     // default false
     pub transit_page: bool, // default true

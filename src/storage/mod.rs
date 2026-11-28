@@ -31,6 +31,7 @@ pub struct Storage {
     conn: Connection,
 }
 
+#[allow(dead_code)] // Public API used in tests
 impl Storage {
     /// Open or create storage at the given path
     pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
