@@ -2,23 +2,41 @@ mod core;
 mod plugins;
 mod storage;
 
+use std::env;
+use std::path::PathBuf;
+
 fn main() {
     println!("Multihop core skeleton");
+
+    // Get storage path from environment or use default
+    let storage_path = env::var("MULTIHOP_DB_PATH")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let mut path = env::current_dir().expect("Failed to get current directory");
+            path.push("multihop.db");
+            path
+        });
+
+    println!("Using database: {}", storage_path.display());
+
+    // Initialize storage
+    let storage = storage::Storage::open(&storage_path).expect("Failed to initialize storage");
 
     // Initialize plugin host
     let plugin_host = plugins::PluginHost::new();
 
-    // Initialize core
-    let _core = core::Core::new(plugin_host);
+    // Initialize core with file-based storage
+    let _core = core::Core::with_storage(storage, plugin_host);
 
-    println!("Core initialized with plugin host");
+    println!("Core initialized with persistent storage");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use plugins::DomainColor;
-    use storage::{ExitMode, PageOverride, RootDomainRecord, UrlRecord};
+    use storage::{DomainPool, ExitMode, PageOverride, RootDomainRecord, UrlRecord};
 
     #[test]
     fn test_core_initialization() {
@@ -39,7 +57,7 @@ mod tests {
         // Add a domain to storage first
         let domain = RootDomainRecord {
             root_domain: "example.com".to_string(),
-            pool: "entry".to_string(),
+            pool: DomainPool::Entry,
             prefix: Some("test".to_string()),
             note: None,
             color: None,
@@ -74,7 +92,7 @@ mod tests {
         // Add domain without color report
         let domain = RootDomainRecord {
             root_domain: "unreported.com".to_string(),
-            pool: "entry".to_string(),
+            pool: DomainPool::Entry,
             prefix: Some("test".to_string()),
             note: None,
             color: None,
@@ -97,7 +115,7 @@ mod tests {
         // Add entry domain
         let entry_domain = RootDomainRecord {
             root_domain: "entry.example.com".to_string(),
-            pool: "entry".to_string(),
+            pool: DomainPool::Entry,
             prefix: Some("short".to_string()),
             note: Some("Test entry".to_string()),
             color: None,
@@ -109,14 +127,14 @@ mod tests {
         // Retrieve and verify
         let retrieved = storage.get_domain("entry.example.com").unwrap();
         assert_eq!(retrieved.root_domain, "entry.example.com");
-        assert_eq!(retrieved.pool, "entry");
+        assert_eq!(retrieved.pool, DomainPool::Entry);
         assert_eq!(retrieved.prefix, Some("short".to_string()));
         assert_eq!(retrieved.pooled, false);
 
         // Add transit domain (no prefix)
         let transit_domain = RootDomainRecord {
             root_domain: "transit.example.com".to_string(),
-            pool: "transit".to_string(),
+            pool: DomainPool::Transit,
             prefix: None,
             note: None,
             color: Some(DomainColor::Normal),
@@ -126,15 +144,15 @@ mod tests {
         storage.add_domain(transit_domain).unwrap();
 
         // List by pool
-        let entry_domains = storage.list_domains_by_pool("entry").unwrap();
+        let entry_domains = storage.list_domains_by_pool(DomainPool::Entry).unwrap();
         assert_eq!(entry_domains.len(), 1);
-        let transit_domains = storage.list_domains_by_pool("transit").unwrap();
+        let transit_domains = storage.list_domains_by_pool(DomainPool::Transit).unwrap();
         assert_eq!(transit_domains.len(), 1);
 
         // Cannot add same domain to different pool
         let duplicate = RootDomainRecord {
             root_domain: "entry.example.com".to_string(),
-            pool: "transit".to_string(),
+            pool: DomainPool::Transit,
             prefix: None,
             note: None,
             color: None,
@@ -153,6 +171,130 @@ mod tests {
         // Verify deleted
         let result = storage.get_domain("entry.example.com");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_entry_prefix_immutable() {
+        use storage::Storage;
+
+        let mut storage = Storage::in_memory().unwrap();
+
+        // Add entry domain with prefix
+        let domain = RootDomainRecord {
+            root_domain: "immutable.example.com".to_string(),
+            pool: DomainPool::Entry,
+            prefix: Some("original".to_string()),
+            note: None,
+            color: None,
+            reason: None,
+            pooled: false,
+        };
+        storage.add_domain(domain).unwrap();
+
+        // Try to add again with different prefix - should fail
+        let updated = RootDomainRecord {
+            root_domain: "immutable.example.com".to_string(),
+            pool: DomainPool::Entry,
+            prefix: Some("changed".to_string()),
+            note: Some("Updated note".to_string()),
+            color: None,
+            reason: None,
+            pooled: true,
+        };
+        let result = storage.add_domain(updated);
+        assert!(result.is_err());
+
+        // Prefix should remain unchanged
+        let retrieved = storage.get_domain("immutable.example.com").unwrap();
+        assert_eq!(retrieved.prefix, Some("original".to_string()));
+    }
+
+    #[test]
+    fn test_batch_add_domains() {
+        use storage::Storage;
+
+        let mut storage = Storage::in_memory().unwrap();
+
+        let domains = vec![
+            RootDomainRecord {
+                root_domain: "batch1.example.com".to_string(),
+                pool: DomainPool::Entry,
+                prefix: Some("b1".to_string()),
+                note: None,
+                color: None,
+                reason: None,
+                pooled: false,
+            },
+            RootDomainRecord {
+                root_domain: "batch2.example.com".to_string(),
+                pool: DomainPool::Transit,
+                prefix: None,
+                note: None,
+                color: None,
+                reason: None,
+                pooled: true,
+            },
+            RootDomainRecord {
+                root_domain: "batch1.example.com".to_string(), // Duplicate
+                pool: DomainPool::Entry,
+                prefix: Some("different".to_string()),
+                note: None,
+                color: None,
+                reason: None,
+                pooled: false,
+            },
+        ];
+
+        let results = storage.add_domains_batch(domains);
+        assert_eq!(results.len(), 3);
+        assert!(results[0].is_ok()); // First one succeeds
+        assert!(results[1].is_ok()); // Second one succeeds
+        assert!(results[2].is_err()); // Duplicate fails
+
+        // Verify only two were added
+        let entry_domains = storage.list_domains_by_pool(DomainPool::Entry).unwrap();
+        assert_eq!(entry_domains.len(), 1);
+        let transit_domains = storage.list_domains_by_pool(DomainPool::Transit).unwrap();
+        assert_eq!(transit_domains.len(), 1);
+    }
+
+    #[test]
+    fn test_batch_delete_domains() {
+        use storage::Storage;
+
+        let mut storage = Storage::in_memory().unwrap();
+
+        // Add some domains
+        for i in 1..=5 {
+            storage
+                .add_domain(RootDomainRecord {
+                    root_domain: format!("del{}.example.com", i),
+                    pool: DomainPool::Entry,
+                    prefix: Some(format!("d{}", i)),
+                    note: None,
+                    color: None,
+                    reason: None,
+                    pooled: false,
+                })
+                .unwrap();
+        }
+
+        // Batch delete with one non-existent
+        let to_delete = vec![
+            "del1.example.com".to_string(),
+            "del2.example.com".to_string(),
+            "nonexistent.example.com".to_string(),
+        ];
+
+        let results = storage.delete_domains_batch(to_delete);
+        assert_eq!(results.len(), 3);
+        assert!(results[0].is_ok());
+        assert!(results[1].is_ok());
+        assert!(results[2].is_err()); // Non-existent fails
+
+        // Verify 2 were deleted, 3 remain
+        let remaining = storage.list_domains_by_pool(DomainPool::Entry).unwrap();
+        assert_eq!(remaining.len(), 3);
     }
 
     #[test]
@@ -241,6 +383,40 @@ mod tests {
     }
 
     #[test]
+    fn test_foreign_key_cascade_delete_url() {
+        use storage::Storage;
+
+        let mut storage = Storage::in_memory().unwrap();
+
+        // Create URL and category
+        let url_id = storage
+            .create_url(UrlRecord {
+                id: None,
+                name: "Test".to_string(),
+                link: "https://example.com".to_string(),
+                note: None,
+                entry_domain: "entry.example.com".to_string(),
+                transit_layers: 2,
+                exit_mode: ExitMode::default(),
+                transit_page_override: PageOverride::default(),
+                exit_page_override: PageOverride::default(),
+            })
+            .unwrap();
+
+        let cat_id = storage.create_category("Test".to_string(), None).unwrap();
+
+        // Associate them
+        storage.add_url_to_category(url_id, cat_id).unwrap();
+
+        // Delete URL should cascade delete association
+        storage.delete_url(url_id).unwrap();
+
+        // Category should still exist but have no URLs
+        let urls = storage.get_category_urls(cat_id).unwrap();
+        assert_eq!(urls.len(), 0);
+    }
+
+    #[test]
     fn test_storage_switches() {
         use storage::{Storage, SwitchesRecord};
 
@@ -276,7 +452,7 @@ mod tests {
         // Domain not yet pooled
         let domain = RootDomainRecord {
             root_domain: "pending.example.com".to_string(),
-            pool: "entry".to_string(),
+            pool: DomainPool::Entry,
             prefix: Some("wait".to_string()),
             note: None,
             color: None,
@@ -287,21 +463,6 @@ mod tests {
 
         let retrieved = storage.get_domain("pending.example.com").unwrap();
         assert_eq!(retrieved.pooled, false);
-
-        // Update to pooled (this will be done by Cloudflare plugin in issue #7)
-        let pooled_domain = RootDomainRecord {
-            root_domain: "pending.example.com".to_string(),
-            pool: "entry".to_string(),
-            prefix: Some("wait".to_string()),
-            note: None,
-            color: None,
-            reason: None,
-            pooled: true,
-        };
-        storage.add_domain(pooled_domain).unwrap();
-
-        let updated = storage.get_domain("pending.example.com").unwrap();
-        assert_eq!(updated.pooled, true);
     }
 
     #[test]
@@ -316,7 +477,7 @@ mod tests {
 
         let domain = RootDomainRecord {
             root_domain: "temp.example.com".to_string(),
-            pool: "entry".to_string(),
+            pool: DomainPool::Entry,
             prefix: Some("tmp".to_string()),
             note: None,
             color: None,
@@ -337,5 +498,47 @@ mod tests {
 
         // Note: This test doesn't verify that existing hostnames/links are preserved
         // because those data structures don't exist yet. Future issues will add them.
+    }
+
+    #[test]
+    fn test_persistent_storage() {
+        use std::fs;
+        use storage::Storage;
+
+        // Create a temporary directory
+        let temp_dir = std::env::temp_dir().join("multihop_test");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("test_persistent.db");
+
+        // Write to file storage
+        {
+            let mut storage = Storage::open(&db_path).unwrap();
+            storage
+                .add_domain(RootDomainRecord {
+                    root_domain: "persistent.example.com".to_string(),
+                    pool: DomainPool::Entry,
+                    prefix: Some("persist".to_string()),
+                    note: Some("Test persistence".to_string()),
+                    color: None,
+                    reason: None,
+                    pooled: true,
+                })
+                .unwrap();
+        }
+
+        // Reopen and read back
+        {
+            let storage = Storage::open(&db_path).unwrap();
+            let domain = storage.get_domain("persistent.example.com").unwrap();
+            assert_eq!(domain.root_domain, "persistent.example.com");
+            assert_eq!(domain.pool, DomainPool::Entry);
+            assert_eq!(domain.prefix, Some("persist".to_string()));
+            assert_eq!(domain.note, Some("Test persistence".to_string()));
+            assert_eq!(domain.pooled, true);
+        }
+
+        // Cleanup
+        fs::remove_file(&db_path).ok();
+        fs::remove_dir(&temp_dir).ok();
     }
 }

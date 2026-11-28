@@ -20,6 +20,8 @@ pub enum StorageError {
     CategoryNotFound(i64),
     #[error("Domain already exists in another pool: {0}")]
     DomainInAnotherPool(String),
+    #[error("Domain already exists: {0}")]
+    DomainAlreadyExists(String),
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;
@@ -45,6 +47,7 @@ impl Storage {
     }
 
     /// Add a root domain to a specific pool
+    /// Entry prefix is immutable - will not be updated if domain already exists
     pub fn add_domain(&mut self, domain: RootDomainRecord) -> StorageResult<()> {
         // Check if domain already exists in any pool
         let existing: Option<String> = self
@@ -57,39 +60,38 @@ impl Storage {
             .optional()?;
 
         if let Some(existing_pool) = existing {
-            if existing_pool != domain.pool {
+            if existing_pool != domain.pool.to_string() {
                 return Err(StorageError::DomainInAnotherPool(domain.root_domain));
             }
-            // Same pool, update
-            self.conn.execute(
-                "UPDATE root_domains SET prefix = ?2, note = ?3, color = ?4, reason = ?5, pooled = ?6
-                 WHERE root_domain = ?1",
-                (
-                    &domain.root_domain,
-                    &domain.prefix,
-                    &domain.note,
-                    domain.color.as_ref().map(|c| c.to_string()),
-                    &domain.reason,
-                    domain.pooled,
-                ),
-            )?;
-        } else {
-            // Insert new
-            self.conn.execute(
-                "INSERT INTO root_domains (root_domain, pool, prefix, note, color, reason, pooled)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                (
-                    &domain.root_domain,
-                    &domain.pool,
-                    &domain.prefix,
-                    &domain.note,
-                    domain.color.as_ref().map(|c| c.to_string()),
-                    &domain.reason,
-                    domain.pooled,
-                ),
-            )?;
+            // Domain already exists in same pool - return error to preserve prefix
+            return Err(StorageError::DomainAlreadyExists(domain.root_domain));
         }
+
+        // Insert new
+        self.conn.execute(
+            "INSERT INTO root_domains (root_domain, pool, prefix, note, color, reason, pooled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            (
+                &domain.root_domain,
+                domain.pool.to_string(),
+                &domain.prefix,
+                &domain.note,
+                domain.color.as_ref().map(|c| c.to_string()),
+                &domain.reason,
+                domain.pooled,
+            ),
+        )?;
         Ok(())
+    }
+
+    /// Batch add root domains
+    /// Each domain is processed independently - one failure doesn't affect others
+    /// Returns results for each domain in the same order
+    pub fn add_domains_batch(&mut self, domains: Vec<RootDomainRecord>) -> Vec<StorageResult<()>> {
+        domains
+            .into_iter()
+            .map(|domain| self.add_domain(domain))
+            .collect()
     }
 
     /// Get a root domain record
@@ -102,7 +104,7 @@ impl Storage {
                 |row| {
                     Ok(RootDomainRecord {
                         root_domain: row.get(0)?,
-                        pool: row.get(1)?,
+                        pool: row.get::<_, String>(1)?.parse().unwrap(),
                         prefix: row.get(2)?,
                         note: row.get(3)?,
                         color: row
@@ -117,16 +119,16 @@ impl Storage {
     }
 
     /// List all domains in a specific pool
-    pub fn list_domains_by_pool(&self, pool: &str) -> StorageResult<Vec<RootDomainRecord>> {
+    pub fn list_domains_by_pool(&self, pool: DomainPool) -> StorageResult<Vec<RootDomainRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT root_domain, pool, prefix, note, color, reason, pooled
              FROM root_domains WHERE pool = ?1 ORDER BY root_domain",
         )?;
         let domains = stmt
-            .query_map([pool], |row| {
+            .query_map([pool.to_string()], |row| {
                 Ok(RootDomainRecord {
                     root_domain: row.get(0)?,
-                    pool: row.get(1)?,
+                    pool: row.get::<_, String>(1)?.parse().unwrap(),
                     prefix: row.get(2)?,
                     note: row.get(3)?,
                     color: row
@@ -141,6 +143,24 @@ impl Storage {
     }
 
     /// Delete domains by root domain names
+    /// Returns results for each domain in the same order
+    pub fn delete_domains_batch(&mut self, root_domains: Vec<String>) -> Vec<StorageResult<()>> {
+        root_domains
+            .into_iter()
+            .map(|domain| {
+                let deleted = self
+                    .conn
+                    .execute("DELETE FROM root_domains WHERE root_domain = ?1", [&domain])?;
+                if deleted == 0 {
+                    Err(StorageError::DomainNotFound(domain))
+                } else {
+                    Ok(())
+                }
+            })
+            .collect()
+    }
+
+    /// Delete domains by root domain names (simple version for backward compatibility)
     pub fn delete_domains(&mut self, root_domains: &[String]) -> StorageResult<usize> {
         let mut deleted = 0;
         for domain in root_domains {

@@ -2,9 +2,40 @@ use crate::plugins::DomainColor;
 use std::fmt;
 use std::str::FromStr;
 
-/// Exit mode for a URL
+/// Domain pool type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainPool {
+    Entry,
+    Transit,
+    Exit,
+}
+
+impl fmt::Display for DomainPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DomainPool::Entry => write!(f, "entry"),
+            DomainPool::Transit => write!(f, "transit"),
+            DomainPool::Exit => write!(f, "exit"),
+        }
+    }
+}
+
+impl FromStr for DomainPool {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "entry" => Ok(DomainPool::Entry),
+            "transit" => Ok(DomainPool::Transit),
+            "exit" => Ok(DomainPool::Exit),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Exit mode for a URL
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExitMode {
+    #[default]
     DirectJump,
     Nested,
 }
@@ -29,15 +60,10 @@ impl FromStr for ExitMode {
     }
 }
 
-impl Default for ExitMode {
-    fn default() -> Self {
-        ExitMode::DirectJump
-    }
-}
-
 /// Page override setting (three-way)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageOverride {
+    #[default]
     FollowGlobal,
     ForceOn,
     ForceOff,
@@ -65,17 +91,11 @@ impl FromStr for PageOverride {
     }
 }
 
-impl Default for PageOverride {
-    fn default() -> Self {
-        PageOverride::FollowGlobal
-    }
-}
-
 /// Root domain record in a pool
 #[derive(Debug, Clone)]
 pub struct RootDomainRecord {
     pub root_domain: String,
-    pub pool: String,           // "entry", "transit", "exit"
+    pub pool: DomainPool,
     pub prefix: Option<String>, // Only for entry pool
     pub note: Option<String>,
     pub color: Option<DomainColor>, // None if not yet reported
