@@ -140,10 +140,7 @@ impl BoceVendor {
             return Err(VendorError::ApiError(response.error));
         }
 
-        response
-            .data
-            .and_then(|d| Some(d.id))
-            .ok_or(VendorError::NoData)
+        response.data.map(|d| d.id).ok_or(VendorError::NoData)
     }
 
     /// Poll HTTP check result
@@ -232,10 +229,7 @@ impl BoceVendor {
             return Err(VendorError::ApiError(response.error));
         }
 
-        response
-            .data
-            .and_then(|d| Some(d.id))
-            .ok_or(VendorError::NoData)
+        response.data.map(|d| d.id).ok_or(VendorError::NoData)
     }
 
     /// Poll hijack check result
@@ -321,13 +315,10 @@ impl MonitorVendor for BoceVendor {
                     })
                     .unwrap_or(true); // If no hijack data, assume not hijacked
 
-            provinces
-                .entry(province)
-                .or_insert_with(Vec::new)
-                .push(NodeResult {
-                    is_open,
-                    resolved_ip: http_node.remote_ip.clone(),
-                });
+            provinces.entry(province).or_default().push(NodeResult {
+                is_open,
+                resolved_ip: http_node.remote_ip.clone(),
+            });
         }
 
         // Handle remaining hijack results not in HTTP
@@ -340,13 +331,10 @@ impl MonitorVendor for BoceVendor {
                     .map(|s| !s.is_empty() && !hijack_node.hijack)
                     .unwrap_or(false);
 
-            provinces
-                .entry(province)
-                .or_insert_with(Vec::new)
-                .push(NodeResult {
-                    is_open,
-                    resolved_ip: hijack_node.remote_ip.clone(),
-                });
+            provinces.entry(province).or_default().push(NodeResult {
+                is_open,
+                resolved_ip: hijack_node.remote_ip.clone(),
+            });
         }
 
         // Convert nodes to ProvinceResult enums

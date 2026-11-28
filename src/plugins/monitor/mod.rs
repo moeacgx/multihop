@@ -47,6 +47,7 @@ impl MonitorPlugin {
     /// Run monitoring for all domains from the three pools
     /// Takes handler function that receives (root_domain, color, reason) for each successful check
     /// Errors are logged to stderr but don't stop monitoring of other domains
+    #[allow(dead_code)] // Public API, will be used in main loop
     pub fn run_monitoring<F>(&self, get_domains: impl Fn() -> Vec<String>, mut handler: F)
     where
         F: FnMut(String, DomainColor, String),
