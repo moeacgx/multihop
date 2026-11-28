@@ -17,13 +17,6 @@ impl MonitorPlugin {
     pub fn new() -> Self {
         Self {}
     }
-
-    /// Report color and reason for a root domain
-    /// Color is used in extraction, reason is for humans
-    #[allow(dead_code)]
-    pub fn report(&self, _domain: &str) -> (DomainColor, String) {
-        (DomainColor::Normal, String::from("Not implemented"))
-    }
 }
 
 impl Default for MonitorPlugin {

@@ -2,7 +2,7 @@ mod domain_pool;
 mod jump_engine;
 mod switches;
 
-use crate::plugins::PluginHost;
+use crate::plugins::{DomainColor, PluginHost};
 
 pub use domain_pool::DomainPool;
 pub use jump_engine::JumpEngine;
@@ -25,6 +25,7 @@ pub struct Core {
     plugin_host: PluginHost,
 }
 
+#[allow(dead_code)]
 impl Core {
     pub fn new(plugin_host: PluginHost) -> Self {
         Self {
@@ -35,5 +36,23 @@ impl Core {
             switches: Switches::new(),
             plugin_host,
         }
+    }
+
+    /// Get plugin host reference
+    pub fn plugin_host(&self) -> &PluginHost {
+        &self.plugin_host
+    }
+
+    /// Get mutable plugin host reference
+    pub fn plugin_host_mut(&mut self) -> &mut PluginHost {
+        &mut self.plugin_host
+    }
+
+    /// Get domain color reported by monitor plugin
+    /// Returns None if not yet reported
+    pub fn get_domain_color(&self, domain: &str) -> Option<DomainColor> {
+        self.plugin_host
+            .get_domain_status(domain)
+            .map(|(color, _)| color)
     }
 }
