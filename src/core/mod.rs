@@ -173,14 +173,13 @@ mod tests {
 
     #[test]
     fn test_monitor_plugin_integration() {
-        use crate::plugins::monitor::vendor::MockVendor;
-        use crate::plugins::monitor::vendor::ProvinceResult;
+        use crate::plugins::monitor::{vendor::MockVendor, ProvinceResult};
 
         // Create mock vendor with predetermined results
         let mut mock = MockVendor::new();
         mock.set_result(
             "example.com",
-            vec![
+            Ok(vec![
                 (
                     "Beijing".to_string(),
                     ProvinceResult::Unavailable { failed_ratio: 0.8 },
@@ -192,14 +191,147 @@ mod tests {
                 ("Guangdong".to_string(), ProvinceResult::Available),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let monitor = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = monitor.check_domain("example.com");
+        let result = monitor.check_domain("example.com").unwrap();
 
-        assert_eq!(color, DomainColor::Yellow);
-        assert!(reason.contains("建议处理"));
-        assert!(reason.contains("2/3"));
+        assert_eq!(result.0, DomainColor::Yellow);
+        assert!(result.1.contains("建议处理"));
+        assert!(result.1.contains("2/3"));
+    }
+
+    #[test]
+    fn test_monitoring_run_integration() {
+        use crate::plugins::monitor::{vendor::MockVendor, MonitorPlugin, ProvinceResult};
+
+        // Set up storage with domains in all three pools
+        let mut storage = Storage::in_memory().unwrap();
+        storage
+            .add_domain(RootDomainRecord {
+                root_domain: "entry.com".to_string(),
+                pool: DomainPool::Entry,
+                prefix: Some("www".to_string()),
+                note: None,
+                color: None,
+                reason: None,
+                pooled: true,
+            })
+            .unwrap();
+        storage
+            .add_domain(RootDomainRecord {
+                root_domain: "transit.com".to_string(),
+                pool: DomainPool::Transit,
+                prefix: None,
+                note: None,
+                color: None,
+                reason: None,
+                pooled: true,
+            })
+            .unwrap();
+        storage
+            .add_domain(RootDomainRecord {
+                root_domain: "exit.com".to_string(),
+                pool: DomainPool::Exit,
+                prefix: None,
+                note: None,
+                color: None,
+                reason: None,
+                pooled: true,
+            })
+            .unwrap();
+
+        // Set up mock monitor
+        let mut mock = MockVendor::new();
+        mock.set_result(
+            "entry.com",
+            Ok(vec![
+                ("Beijing".to_string(), ProvinceResult::Available),
+                ("Shanghai".to_string(), ProvinceResult::Available),
+            ]
+            .into_iter()
+            .collect()),
+        );
+        mock.set_result(
+            "transit.com",
+            Ok(vec![
+                (
+                    "Beijing".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 0.7 },
+                ),
+                (
+                    "Shanghai".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 0.8 },
+                ),
+            ]
+            .into_iter()
+            .collect()),
+        );
+        mock.set_result(
+            "exit.com",
+            Ok(vec![
+                (
+                    "Beijing".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 1.0 },
+                ),
+                (
+                    "Shanghai".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 1.0 },
+                ),
+            ]
+            .into_iter()
+            .collect()),
+        );
+
+        let monitor = MonitorPlugin::with_vendor(Box::new(mock));
+
+        let plugin_host = PluginHost::new();
+        let mut core = Core::with_storage(storage, plugin_host);
+
+        // Get initial dispatch switch
+        let initial_dispatch = core.storage().get_switches().unwrap().dispatch;
+
+        // Run monitoring for all domains
+        let storage_ref = core.storage();
+        let all_domains: Vec<String> = [DomainPool::Entry, DomainPool::Transit, DomainPool::Exit]
+            .iter()
+            .flat_map(|pool| {
+                storage_ref
+                    .list_domains_by_pool(*pool)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|rec| rec.root_domain)
+            })
+            .collect();
+
+        monitor.run_monitoring(
+            || all_domains.clone(),
+            |domain, color, reason| {
+                core.handle_domain_status_report(domain, color, reason)
+                    .unwrap();
+            },
+        );
+
+        // Verify dispatch switch unchanged
+        let after_dispatch = core.storage().get_switches().unwrap().dispatch;
+        assert_eq!(
+            initial_dispatch, after_dispatch,
+            "Dispatch switch should not change after monitoring"
+        );
+
+        // Verify colors were written to storage
+        assert_eq!(
+            core.get_domain_color("entry.com"),
+            Some(DomainColor::Normal)
+        );
+        assert_eq!(
+            core.get_domain_color("transit.com"),
+            Some(DomainColor::Red)
+        );
+        assert_eq!(
+            core.get_domain_color("exit.com"),
+            Some(DomainColor::Red)
+        );
     }
 }

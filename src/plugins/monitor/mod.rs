@@ -6,8 +6,8 @@ pub mod vendor;
 mod vendor;
 
 use cloudflare_ranges::is_cloudflare_ip;
-pub use types::DomainColor;
-use vendor::{MonitorVendor, ProvinceResult};
+pub use types::{DomainColor, ProvinceResult};
+use vendor::MonitorVendor;
 
 use std::collections::HashMap;
 
@@ -31,11 +31,37 @@ impl MonitorPlugin {
     }
 
     /// Check a root domain and return (color, reason)
-    /// Panics if domain is not in pools (caller should validate)
+    /// Returns error if check fails (timeout, API error, etc.)
+    /// Caller should log error and not update domain status on error
     #[allow(dead_code)] // Public API, used in tests
-    pub fn check_domain(&self, root_domain: &str) -> (DomainColor, String) {
-        let provinces = self.vendor.check_domain(root_domain);
-        calculate_domain_status(provinces)
+    pub fn check_domain(&self, root_domain: &str) -> Result<(DomainColor, String), String> {
+        match self.vendor.check_domain(root_domain) {
+            Ok(provinces) => {
+                let (color, reason) = calculate_domain_status(provinces);
+                Ok((color, reason))
+            }
+            Err(e) => Err(format!("Monitor check failed: {:?}", e)),
+        }
+    }
+
+    /// Run monitoring for all domains from the three pools
+    /// Takes handler function that receives (root_domain, color, reason) for each successful check
+    /// Errors are logged to stderr but don't stop monitoring of other domains
+    pub fn run_monitoring<F>(&self, get_domains: impl Fn() -> Vec<String>, mut handler: F)
+    where
+        F: FnMut(String, DomainColor, String),
+    {
+        let domains = get_domains();
+        for domain in domains {
+            match self.check_domain(&domain) {
+                Ok((color, reason)) => {
+                    handler(domain, color, reason);
+                }
+                Err(e) => {
+                    eprintln!("Warning: Failed to check domain {}: {}", domain, e);
+                }
+            }
+        }
     }
 }
 
@@ -46,10 +72,13 @@ impl Default for MonitorPlugin {
 }
 
 /// Calculate domain color and reason from province results
+/// Province results come from successfully querying the vendor API
 #[allow(dead_code)] // Used in tests
 fn calculate_domain_status(provinces: HashMap<String, ProvinceResult>) -> (DomainColor, String) {
     let total = provinces.len();
     if total == 0 {
+        // Empty result should not happen in normal flow
+        // (vendor returns error if no data, not empty HashMap)
         return (DomainColor::Normal, "No provinces checked".to_string());
     }
 
@@ -117,20 +146,20 @@ mod tests {
         let mut mock = MockVendor::new();
         mock.set_result(
             "example.com",
-            vec![
+            Ok(vec![
                 ("Beijing".to_string(), ProvinceResult::Available),
                 ("Shanghai".to_string(), ProvinceResult::Available),
                 ("Guangdong".to_string(), ProvinceResult::Available),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = plugin.check_domain("example.com");
+        let result = plugin.check_domain("example.com").unwrap();
 
-        assert_eq!(color, DomainColor::Normal);
-        assert!(reason.contains("3/3"));
+        assert_eq!(result.0, DomainColor::Normal);
+        assert!(result.1.contains("3/3"));
     }
 
     #[test]
@@ -138,7 +167,7 @@ mod tests {
         let mut mock = MockVendor::new();
         mock.set_result(
             "bad.com",
-            vec![
+            Ok(vec![
                 (
                     "Beijing".to_string(),
                     ProvinceResult::Unavailable { failed_ratio: 0.6 },
@@ -153,15 +182,15 @@ mod tests {
                 ),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = plugin.check_domain("bad.com");
+        let result = plugin.check_domain("bad.com").unwrap();
 
-        assert_eq!(color, DomainColor::Red);
-        assert!(reason.contains("立即处理"));
-        assert!(reason.contains("所有省份不可访问"));
+        assert_eq!(result.0, DomainColor::Red);
+        assert!(result.1.contains("立即处理"));
+        assert!(result.1.contains("所有省份不可访问"));
     }
 
     #[test]
@@ -169,7 +198,7 @@ mod tests {
         let mut mock = MockVendor::new();
         mock.set_result(
             "partial.com",
-            vec![
+            Ok(vec![
                 (
                     "Beijing".to_string(),
                     ProvinceResult::Unavailable { failed_ratio: 0.6 },
@@ -181,15 +210,15 @@ mod tests {
                 ("Guangdong".to_string(), ProvinceResult::Available),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = plugin.check_domain("partial.com");
+        let result = plugin.check_domain("partial.com").unwrap();
 
-        assert_eq!(color, DomainColor::Yellow);
-        assert!(reason.contains("建议处理"));
-        assert!(reason.contains("2/3"));
+        assert_eq!(result.0, DomainColor::Yellow);
+        assert!(result.1.contains("建议处理"));
+        assert!(result.1.contains("2/3"));
     }
 
     #[test]
@@ -198,7 +227,7 @@ mod tests {
         // 6 provinces, 4 failed = exactly 2/3
         mock.set_result(
             "boundary.com",
-            vec![
+            Ok(vec![
                 (
                     "P1".to_string(),
                     ProvinceResult::Unavailable { failed_ratio: 0.6 },
@@ -219,14 +248,14 @@ mod tests {
                 ("P6".to_string(), ProvinceResult::Available),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = plugin.check_domain("boundary.com");
+        let result = plugin.check_domain("boundary.com").unwrap();
 
-        assert_eq!(color, DomainColor::Yellow);
-        assert!(reason.contains("建议处理"));
+        assert_eq!(result.0, DomainColor::Yellow);
+        assert!(result.1.contains("建议处理"));
     }
 
     #[test]
@@ -235,7 +264,7 @@ mod tests {
         // 7 provinces, 4 failed = 4/7 < 2/3
         mock.set_result(
             "below.com",
-            vec![
+            Ok(vec![
                 (
                     "P1".to_string(),
                     ProvinceResult::Unavailable { failed_ratio: 0.6 },
@@ -257,14 +286,14 @@ mod tests {
                 ("P7".to_string(), ProvinceResult::Available),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = plugin.check_domain("below.com");
+        let result = plugin.check_domain("below.com").unwrap();
 
-        assert_eq!(color, DomainColor::Normal);
-        assert!(reason.contains("3/7"));
+        assert_eq!(result.0, DomainColor::Normal);
+        assert!(result.1.contains("3/7"));
     }
 
     #[test]
@@ -272,7 +301,7 @@ mod tests {
         let mut mock = MockVendor::new();
         mock.set_result(
             "hijacked.com",
-            vec![
+            Ok(vec![
                 (
                     "Beijing".to_string(),
                     ProvinceResult::ResolvedToNonCloudflare {
@@ -293,14 +322,14 @@ mod tests {
                 ),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, reason) = plugin.check_domain("hijacked.com");
+        let result = plugin.check_domain("hijacked.com").unwrap();
 
-        assert_eq!(color, DomainColor::Red);
-        assert!(reason.contains("立即处理"));
+        assert_eq!(result.0, DomainColor::Red);
+        assert!(result.1.contains("立即处理"));
     }
 
     #[test]
@@ -308,7 +337,7 @@ mod tests {
         let mut mock = MockVendor::new();
         mock.set_result(
             "good.com",
-            vec![
+            Ok(vec![
                 (
                     "Beijing".to_string(),
                     ProvinceResult::ResolvedToNonCloudflare {
@@ -324,12 +353,79 @@ mod tests {
                 ("Guangdong".to_string(), ProvinceResult::Available),
             ]
             .into_iter()
-            .collect(),
+            .collect()),
         );
 
         let plugin = MonitorPlugin::with_vendor(Box::new(mock));
-        let (color, _reason) = plugin.check_domain("good.com");
+        let result = plugin.check_domain("good.com").unwrap();
 
-        assert_eq!(color, DomainColor::Normal);
+        assert_eq!(result.0, DomainColor::Normal);
+    }
+
+    #[test]
+    fn test_vendor_error_returns_error() {
+        let mut mock = MockVendor::new();
+        mock.set_result("error.com", Err(vendor::VendorError::Timeout));
+
+        let plugin = MonitorPlugin::with_vendor(Box::new(mock));
+        let result = plugin.check_domain("error.com");
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Monitor check failed"));
+    }
+
+    #[test]
+    fn test_run_monitoring_with_multiple_domains() {
+        let mut mock = MockVendor::new();
+
+        // Set up mock results for multiple domains
+        mock.set_result(
+            "good.com",
+            Ok(vec![
+                ("Beijing".to_string(), ProvinceResult::Available),
+                ("Shanghai".to_string(), ProvinceResult::Available),
+            ]
+            .into_iter()
+            .collect()),
+        );
+
+        mock.set_result(
+            "bad.com",
+            Ok(vec![
+                (
+                    "Beijing".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 0.8 },
+                ),
+                (
+                    "Shanghai".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 0.9 },
+                ),
+            ]
+            .into_iter()
+            .collect()),
+        );
+
+        mock.set_result("timeout.com", Err(vendor::VendorError::Timeout));
+
+        let plugin = MonitorPlugin::with_vendor(Box::new(mock));
+
+        let mut results = Vec::new();
+        plugin.run_monitoring(
+            || vec!["good.com".to_string(), "bad.com".to_string(), "timeout.com".to_string()],
+            |domain, color, reason| {
+                results.push((domain, color, reason));
+            },
+        );
+
+        // Should have 2 successful results (timeout.com fails and is logged to stderr)
+        assert_eq!(results.len(), 2);
+
+        // Check good.com is normal
+        assert_eq!(results[0].0, "good.com");
+        assert_eq!(results[0].1, DomainColor::Normal);
+
+        // Check bad.com is red
+        assert_eq!(results[1].0, "bad.com");
+        assert_eq!(results[1].1, DomainColor::Red);
     }
 }

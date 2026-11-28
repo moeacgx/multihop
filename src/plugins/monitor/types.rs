@@ -32,12 +32,13 @@ impl FromStr for DomainColor {
     }
 }
 
-/// Province check status
+/// Result of checking a single province
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // Reserved for future use
-pub enum ProvinceStatus {
-    /// Province is accessible
+pub enum ProvinceResult {
+    /// All nodes in province are open and resolved to Cloudflare
     Available,
-    /// Province is not accessible (more than half nodes failed or resolved to non-Cloudflare IP)
-    Unavailable { reason: String },
+    /// More than half nodes failed to open
+    Unavailable { failed_ratio: f64 },
+    /// Nodes resolved to non-Cloudflare IP address
+    ResolvedToNonCloudflare { ip: String },
 }
