@@ -33,5 +33,3 @@ impl IntoResponse for AdminError {
         (status, message).into_response()
     }
 }
-
-pub type AdminResult<T> = Result<T, AdminError>;

@@ -1,6 +1,5 @@
 use argon2::password_hash::{rand_core::OsRng, SaltString};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -67,16 +66,11 @@ impl AdminAuth {
         }
     }
 
-    /// Set or update credentials
-    pub async fn set_credentials(&self, credentials: Credentials) {
-        *self.credentials.write().await = Some(credentials);
-    }
-
     /// Verify login credentials with rate limiting
     pub async fn verify(&self, username: &str, password: &str) -> Result<(), String> {
         // Check rate limit first
         {
-            let mut attempts = self.failed_attempts.write().await;
+            let attempts = self.failed_attempts.write().await;
             if let Some(attempt) = attempts.get(username) {
                 if let Some(blocked_until) = attempt.blocked_until {
                     if Instant::now() < blocked_until {
@@ -135,12 +129,6 @@ impl AdminAuth {
             }
         }
     }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub struct LoginRequest {
-    pub username: String,
-    pub password: String,
 }
 
 #[cfg(test)]

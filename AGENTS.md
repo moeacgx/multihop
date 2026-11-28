@@ -1,6 +1,6 @@
 # 仓库规则
 
-这个仓库已有核心骨架、两个插件和存储层（SQLite），但跳转、后台、拨测还没有。Cloudflare 插件已接入 Cloudflare API。改行为以现行文档为准。
+这个仓库已有核心骨架、两个插件、存储层（SQLite）和管理后台，但跳转、拨测还没有。Cloudflare 插件已接入 Cloudflare API。改行为以现行文档为准。
 
 ## 改行为
 

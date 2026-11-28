@@ -1,6 +1,6 @@
 use axum::{
     extract::State,
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{Html, Redirect},
     Form, Json,
 };
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower_sessions::Session;
 
-use crate::admin::{AdminAuth, AdminError, Credentials};
+use crate::admin::{AdminAuth, AdminError};
 use crate::storage::{
     CategoryRecord, DomainPool, ExitMode, PageOverride, RootDomainRecord, Storage, SwitchesRecord,
     UrlRecord,
@@ -76,6 +76,7 @@ pub async fn logout(session: Session) -> Redirect {
 // ============================================================================
 
 pub async fn dashboard(session: Session) -> Result<Html<String>, AdminError> {
+    require_auth(&session).await?;
     Ok(Html(crate::admin::templates::dashboard_page()))
 }
 
@@ -102,6 +103,7 @@ pub async fn add_domain(
     session: Session,
     Json(req): Json<AddDomainRequest>,
 ) -> Result<Json<AddDomainResult>, AdminError> {
+    require_auth(&session).await?;
     let pool = req
         .pool
         .parse::<DomainPool>()
@@ -145,6 +147,7 @@ pub async fn batch_add_domains(
     session: Session,
     Json(req): Json<BatchAddDomainsRequest>,
 ) -> Result<Json<BatchAddDomainsResult>, AdminError> {
+    require_auth(&session).await?;
     let domains: Result<Vec<RootDomainRecord>, AdminError> = req
         .domains
         .into_iter()
@@ -203,6 +206,7 @@ pub async fn delete_domains(
     session: Session,
     Json(req): Json<DeleteDomainsRequest>,
 ) -> Result<Json<DeleteDomainsResult>, AdminError> {
+    require_auth(&session).await?;
     let mut storage = state.storage.lock().await;
     match storage.delete_domains(&req.domains) {
         Ok(count) => Ok(Json(DeleteDomainsResult {
@@ -220,7 +224,9 @@ pub async fn delete_domains(
 
 pub async fn list_domains(
     State(state): State<AppState>,
+    session: Session,
 ) -> Result<Json<Vec<RootDomainRecord>>, AdminError> {
+    require_auth(&session).await?;
     // For now, return all domains from entry pool
     let storage = state.storage.lock().await;
     let domains = storage.list_domains_by_pool(DomainPool::Entry)?;
@@ -246,8 +252,10 @@ pub struct CreateUrlRequest {
 
 pub async fn create_url(
     State(state): State<AppState>,
+    session: Session,
     Json(req): Json<CreateUrlRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
     let exit_mode = req
         .exit_mode
         .as_deref()
@@ -294,7 +302,11 @@ pub async fn create_url(
     Ok(Json(serde_json::json!({ "id": url_id })))
 }
 
-pub async fn list_urls(State(state): State<AppState>) -> Result<Json<Vec<UrlRecord>>, AdminError> {
+pub async fn list_urls(
+    State(state): State<AppState>,
+    session: Session,
+) -> Result<Json<Vec<UrlRecord>>, AdminError> {
+    require_auth(&session).await?;
     let storage = state.storage.lock().await;
     let urls = storage.list_urls()?;
     Ok(Json(urls))
@@ -302,8 +314,10 @@ pub async fn list_urls(State(state): State<AppState>) -> Result<Json<Vec<UrlReco
 
 pub async fn delete_url(
     State(state): State<AppState>,
+    session: Session,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
     let mut storage = state.storage.lock().await;
     storage.delete_url(id)?;
 
@@ -322,8 +336,10 @@ pub struct CreateCategoryRequest {
 
 pub async fn create_category(
     State(state): State<AppState>,
+    session: Session,
     Json(req): Json<CreateCategoryRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
     let mut storage = state.storage.lock().await;
     let cat_id = storage.create_category(req.name, req.note)?;
 
@@ -332,7 +348,9 @@ pub async fn create_category(
 
 pub async fn list_categories(
     State(state): State<AppState>,
+    session: Session,
 ) -> Result<Json<Vec<CategoryRecord>>, AdminError> {
+    require_auth(&session).await?;
     let storage = state.storage.lock().await;
     let categories = storage.list_categories()?;
     Ok(Json(categories))
@@ -344,7 +362,9 @@ pub async fn list_categories(
 
 pub async fn get_switches(
     State(state): State<AppState>,
+    session: Session,
 ) -> Result<Json<SwitchesRecord>, AdminError> {
+    require_auth(&session).await?;
     let storage = state.storage.lock().await;
     let switches = storage.get_switches()?;
     Ok(Json(switches))
@@ -359,8 +379,10 @@ pub struct UpdateSwitchesRequest {
 
 pub async fn update_switches(
     State(state): State<AppState>,
+    session: Session,
     Json(req): Json<UpdateSwitchesRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
     let switches = SwitchesRecord {
         dispatch: req.dispatch,
         transit_page: req.transit_page,
