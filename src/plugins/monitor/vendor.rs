@@ -104,6 +104,8 @@ struct BoceHijackNodeResult {
 pub struct BoceVendor {
     client: Client,
     api_key: Option<String>,
+    #[cfg(test)]
+    base_url: String,
 }
 
 impl BoceVendor {
@@ -111,6 +113,8 @@ impl BoceVendor {
         Self {
             client: Client::new(),
             api_key: env::var("BOCE_API_KEY").ok(),
+            #[cfg(test)]
+            base_url: "https://api.boce.com".to_string(),
         }
     }
 
@@ -118,13 +122,25 @@ impl BoceVendor {
         self.api_key.as_deref().ok_or(VendorError::MissingApiKey)
     }
 
+    #[cfg(test)]
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    #[cfg(not(test))]
+    fn base_url(&self) -> &str {
+        "https://api.boce.com"
+    }
+
     /// Create HTTP check task
     /// Returns task ID on success
     fn create_http_task(&self, domain: &str) -> VendorResult<String> {
         let api_key = self.get_api_key()?;
         let url = format!(
-            "https://api.boce.com/v3/task/create/curl?key={}&host=http://{}",
-            api_key, domain
+            "{}/v3/task/create/curl?key={}&host=http://{}",
+            self.base_url(),
+            api_key,
+            domain
         );
 
         let response = self
@@ -134,7 +150,7 @@ impl BoceVendor {
             .send()
             .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
             .json::<BoceCreateResponse>()
-            .map_err(|e| VendorError::ApiError(e.to_string()))?;
+            .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?;
 
         if response.error_code != 0 {
             return Err(VendorError::ApiError(response.error));
@@ -148,8 +164,10 @@ impl BoceVendor {
     fn poll_http_result(&self, task_id: &str) -> VendorResult<Vec<BoceCurlNodeResult>> {
         let api_key = self.get_api_key()?;
         let url = format!(
-            "https://api.boce.com/v3/task/curl/{}?key={}",
-            task_id, api_key
+            "{}/v3/task/curl/{}?key={}",
+            self.base_url(),
+            task_id,
+            api_key
         );
 
         // Poll up to 12 times (2 minutes total)
@@ -161,7 +179,7 @@ impl BoceVendor {
                 .send()
                 .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
                 .json::<BoceCurlResultResponse>()
-                .map_err(|e| VendorError::ApiError(e.to_string()))?;
+                .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?;
 
             if response.error_code != 0 {
                 return Err(VendorError::ApiError(response.error));
@@ -181,8 +199,10 @@ impl BoceVendor {
     fn check_pollution(&self, domain: &str) -> VendorResult<bool> {
         let api_key = self.get_api_key()?;
         let url = format!(
-            "https://api.boce.com/v3/task/create/pollute?key={}&host={}",
-            api_key, domain
+            "{}/v3/task/create/pollute?key={}&host={}",
+            self.base_url(),
+            api_key,
+            domain
         );
 
         let response = self
@@ -192,7 +212,7 @@ impl BoceVendor {
             .send()
             .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
             .json::<BocePolluteResponse>()
-            .map_err(|e| VendorError::ApiError(e.to_string()))?;
+            .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?;
 
         if response.error_code != 0 {
             return Err(VendorError::ApiError(response.error));
@@ -212,8 +232,10 @@ impl BoceVendor {
     fn create_hijack_task(&self, domain: &str) -> VendorResult<String> {
         let api_key = self.get_api_key()?;
         let url = format!(
-            "https://api.boce.com/v3/task/create/hijack?key={}&host=http://{}",
-            api_key, domain
+            "{}/v3/task/create/hijack?key={}&host=http://{}",
+            self.base_url(),
+            api_key,
+            domain
         );
 
         let response = self
@@ -223,7 +245,7 @@ impl BoceVendor {
             .send()
             .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
             .json::<BoceCreateResponse>()
-            .map_err(|e| VendorError::ApiError(e.to_string()))?;
+            .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?;
 
         if response.error_code != 0 {
             return Err(VendorError::ApiError(response.error));
@@ -236,8 +258,10 @@ impl BoceVendor {
     fn poll_hijack_result(&self, task_id: &str) -> VendorResult<Vec<BoceHijackNodeResult>> {
         let api_key = self.get_api_key()?;
         let url = format!(
-            "https://api.boce.com/v3/task/hijack/{}?key={}",
-            task_id, api_key
+            "{}/v3/task/hijack/{}?key={}",
+            self.base_url(),
+            task_id,
+            api_key
         );
 
         // Poll up to 24 times (2 minutes total, every 5 seconds)
@@ -249,7 +273,7 @@ impl BoceVendor {
                 .send()
                 .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
                 .json::<BoceHijackResultResponse>()
-                .map_err(|e| VendorError::ApiError(e.to_string()))?;
+                .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?;
 
             if response.error_code != 0 {
                 return Err(VendorError::ApiError(response.error));
@@ -428,14 +452,17 @@ mod tests {
 
     #[test]
     fn test_api_error_does_not_leak_key_in_url() {
-        // Construct a vendor with a fake API key
+        // Construct a vendor with a fake API key and a base URL pointing to
+        // a non-existent local port. This will cause reqwest to fail with
+        // a connection error that would normally contain the full URL.
         let vendor = BoceVendor {
             client: Client::new(),
             api_key: Some("SECRET_KEY_12345".to_string()),
+            base_url: "http://127.0.0.1:1".to_string(),
         };
 
-        // Try to connect to a non-existent local port with key in URL
-        // This will fail and generate a reqwest error that contains the URL
+        // Try to create an HTTP task. This will fail to connect to the
+        // non-existent local port and generate a reqwest error.
         let result = vendor.create_http_task("example.com");
 
         // The error should not contain the secret key
