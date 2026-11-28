@@ -4,6 +4,7 @@ use rand::Rng;
 use std::collections::HashSet;
 
 /// Jump result for one layer
+#[allow(dead_code)] // Public API used by HTTP layer (issue #4)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JumpResult {
     /// Continue to next hostname
@@ -16,10 +17,20 @@ pub enum JumpResult {
     OpenTarget { target_url: String },
 }
 
+#[allow(dead_code)] // Public API used by HTTP layer (issue #4)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerType {
     Transit,
     Exit,
+}
+
+/// Global switches configuration
+#[allow(dead_code)] // Public API used by HTTP layer (issue #4)
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalSwitches {
+    pub scheduling_enabled: bool,
+    pub transit_page_enabled: bool,
+    pub exit_page_enabled: bool,
 }
 
 /// Jump engine executes one visit according to docs/spec.md
@@ -27,6 +38,7 @@ pub struct JumpEngine {
     // No internal state - all data comes from storage and RNG is injected
 }
 
+#[allow(dead_code)] // Public API used by HTTP layer (issue #4)
 impl JumpEngine {
     pub fn new() -> Self {
         Self {}
@@ -39,9 +51,7 @@ impl JumpEngine {
     /// * `short_code` - Short code to find URL record
     /// * `storage` - Storage reference for domain and URL data
     /// * `rng` - Random number generator (injected for testing)
-    /// * `scheduling_enabled` - Global scheduling switch
-    /// * `transit_page_enabled` - Global transit page switch
-    /// * `exit_page_enabled` - Global exit page switch
+    /// * `switches` - Global switches configuration
     ///
     /// # Returns
     /// Vector of jump results representing the complete chain
@@ -51,9 +61,7 @@ impl JumpEngine {
         short_code: &str,
         storage: &Storage,
         rng: &mut R,
-        scheduling_enabled: bool,
-        transit_page_enabled: bool,
-        exit_page_enabled: bool,
+        switches: GlobalSwitches,
     ) -> Result<Vec<JumpResult>, String> {
         // Find URL by entry host and short code
         let url = storage
@@ -69,7 +77,7 @@ impl JumpEngine {
                 storage,
                 rng,
                 DomainPool::Transit,
-                scheduling_enabled,
+                switches.scheduling_enabled,
                 &used_transit_domains,
             )
             .map_err(|e| format!("Failed to pick transit domain: {}", e))?
@@ -77,8 +85,10 @@ impl JumpEngine {
                 used_transit_domains.insert(domain.root_domain.clone());
                 let prefix = Self::generate_random_prefix(rng);
                 let hostname = format!("{}.{}", prefix, domain.root_domain);
-                let show_page =
-                    Self::resolve_page_switch(url.transit_page_override, transit_page_enabled);
+                let show_page = Self::resolve_page_switch(
+                    url.transit_page_override,
+                    switches.transit_page_enabled,
+                );
 
                 results.push(JumpResult::Continue {
                     hostname,
@@ -94,14 +104,15 @@ impl JumpEngine {
             storage,
             rng,
             DomainPool::Exit,
-            scheduling_enabled,
+            switches.scheduling_enabled,
             &HashSet::new(),
         )
         .map_err(|e| format!("Failed to pick exit domain: {}", e))?
         {
             let prefix = Self::generate_random_prefix(rng);
             let hostname = format!("{}.{}", prefix, domain.root_domain);
-            let show_page = Self::resolve_page_switch(url.exit_page_override, exit_page_enabled);
+            let show_page =
+                Self::resolve_page_switch(url.exit_page_override, switches.exit_page_enabled);
 
             match url.exit_mode {
                 ExitMode::DirectJump | ExitMode::Nested => {
@@ -296,9 +307,11 @@ mod tests {
                 "abc123",
                 &storage,
                 &mut rng,
-                false,
-                true,
-                true,
+                GlobalSwitches {
+                    scheduling_enabled: false,
+                    transit_page_enabled: true,
+                    exit_page_enabled: true,
+                },
             )
             .unwrap();
 
@@ -393,9 +406,11 @@ mod tests {
                 "test",
                 &storage,
                 &mut rng,
-                false,
-                true,
-                true,
+                GlobalSwitches {
+                    scheduling_enabled: false,
+                    transit_page_enabled: true,
+                    exit_page_enabled: true,
+                },
             )
             .unwrap();
 
@@ -484,9 +499,11 @@ mod tests {
                 "test",
                 &storage,
                 &mut rng,
-                false, // scheduling disabled
-                true,
-                true,
+                GlobalSwitches {
+                    scheduling_enabled: false, // scheduling disabled
+                    transit_page_enabled: true,
+                    exit_page_enabled: true,
+                },
             )
             .unwrap();
 
@@ -578,9 +595,11 @@ mod tests {
                 "test",
                 &storage,
                 &mut rng,
-                false, // scheduling disabled
-                true,
-                true,
+                GlobalSwitches {
+                    scheduling_enabled: false, // scheduling disabled
+                    transit_page_enabled: true,
+                    exit_page_enabled: true,
+                },
             )
             .unwrap();
 
@@ -657,9 +676,11 @@ mod tests {
                 "test",
                 &storage,
                 &mut rng,
-                true, // scheduling enabled
-                true,
-                true,
+                GlobalSwitches {
+                    scheduling_enabled: true, // scheduling enabled
+                    transit_page_enabled: true,
+                    exit_page_enabled: true,
+                },
             )
             .unwrap();
 
