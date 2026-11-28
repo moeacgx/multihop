@@ -32,20 +32,13 @@ impl FromStr for DomainColor {
     }
 }
 
-/// Monitor plugin reports domain color and reason
-/// Does not decide whether a domain can participate in extraction
-pub struct MonitorPlugin {
-    // Implementation deferred to future PRs
-}
-
-impl MonitorPlugin {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
-
-impl Default for MonitorPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Result of checking a single province
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProvinceResult {
+    /// All nodes in province are open and resolved to Cloudflare
+    Available,
+    /// More than half nodes failed to open
+    Unavailable { failed_ratio: f64 },
+    /// Nodes resolved to non-Cloudflare IP address
+    ResolvedToNonCloudflare { ip: String },
 }
