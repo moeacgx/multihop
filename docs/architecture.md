@@ -1,6 +1,6 @@
 # 架构
 
-这是第一版框架。服务器按本文实现，用 Rust。仓库已有核心骨架、两个插件（Cloudflare 已实现）、存储层（SQLite）、跳转引擎和页面层，但后台和拨测还没有。
+这是第一版框架。服务器按本文实现，用 Rust。仓库已有核心骨架、两个插件（Cloudflare 已实现）、存储层（SQLite）、跳转引擎和页面层，但后台和拨测还没有。Cloudflare 插件已接入 Cloudflare API，添加和删除经核心完成。
 
 ## 服务器和插件的形态
 
@@ -35,9 +35,11 @@
 - 备注
 - 监测颜色（normal/yellow/red）：监测插件上报，核心保存
 - 原因文本：监测插件上报，核心保存
-- 入池状态（`pooled`）：Cloudflare 插件负责改为 `true`
+- 入池状态（`pooled`）：Cloudflare 插件上报添加结果，DNS（含 NS 已切）和证书都成功时，由核心改为 `true`；否则保持未入池
 
 网址、分类、三个全局开关也存在 SQLite 中。详见 `src/storage/`。
+
+Cloudflare 插件写入的 zone ID、`@` 和 `*` 记录 ID、证书状态存在 `cloudflare_metadata` 表里，由核心保存，重启不丢，删除时从这里读。见 `docs/plugins/cloudflare.md`。
 
 ## 域名池
 

@@ -1,6 +1,6 @@
 # 多跳跳转
 
-这个仓库已有核心骨架、两个插件（Cloudflare 已实现）、存储层（SQLite）、跳转引擎和页面层，但后台和拨测还没有。
+这个仓库已有核心骨架、两个插件（Cloudflare 已实现）、存储层（SQLite）、跳转引擎和页面层，但后台和拨测还没有。Cloudflare 插件已接入 Cloudflare API：zone、被代理的 `@` 和 `*` 记录、源站证书和边缘证书，添加和删除（含批量）经核心完成。需要的环境变量见 `docs/plugins/cloudflare.md`。
 
 ## 文档索引
 

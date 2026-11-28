@@ -138,3 +138,26 @@ pub struct SwitchesRecord {
     pub transit_page: bool, // default true
     pub exit_page: bool,    // default true
 }
+
+/// Cloudflare metadata for a root domain
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct CloudflareMetadata {
+    pub root_domain: String,
+    pub zone_id: String,
+    pub at_record_id: Option<String>,       // ID of @ DNS record
+    pub wildcard_record_id: Option<String>, // ID of * DNS record
+    pub cert_configured: bool,
+    pub ns_switched: bool,
+    pub cert_path: Option<String>,     // Path to stored certificate
+    pub cert_key_path: Option<String>, // Path to stored private key
+    /// Outcome of the last add attempt: in_progress, success, dns_failed, cert_failed,
+    /// ns_not_switched, config_error, delete_failed (or unknown for rows from older versions)
+    pub status: String,
+    /// Step the last attempt stopped at (e.g. "* record")
+    pub failed_step: Option<String>,
+    /// Reason of the last failure or pending state
+    pub last_error: Option<String>,
+    /// Cloudflare name servers to switch to while the zone is pending
+    pub ns_records: Vec<String>,
+}

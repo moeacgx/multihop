@@ -1,9 +1,13 @@
+mod cloudflare;
 mod jump_engine;
 
 pub use jump_engine::{JumpEngine, JumpResult, LayerType};
 
 use crate::plugins::{DomainColor, PluginHost};
 use crate::storage::{Storage, StorageResult};
+
+#[allow(unused_imports)]
+pub use cloudflare::{CloudflareAddOutcome, CloudflareDeleteOutcome};
 
 /// Core owns the three domain pools, jump engine, three global switches, and plugin host
 #[allow(dead_code)]

@@ -1,42 +1,110 @@
 # Cloudflare 插件
 
-Cloudflare 是第二个插件。它是编译进主程序的模块，不是可热插拔的动态库。核心拥有域名池。这个插件负责把根域名接到 Cloudflare。边界见 `docs/architecture.md`。
+Cloudflare 是第二个插件。它是编译进主程序的模块，不是可热插拔的动态库。核心拥有三个域名池，这个插件只负责把根域名接到 Cloudflare：zone、被代理的 `@` 和 `*` 记录、证书。边界见 `docs/architecture.md`。
 
-插件使用 API token 调用 Cloudflare。token 不写入仓库。
+插件通过 Cloudflare v4 API 工作。HTTP 请求用 rustls，不依赖系统 OpenSSL。插件自己不保存任何域名状态：它把做了什么报告给宿主，核心负责存储，并决定这条根域名能不能入池。
+
+## 环境变量
+
+四个变量都必需。缺任何一个，这次添加不发任何请求，结果是 `config_error`，原因里列出所有缺的变量。
+
+- `CLOUDFLARE_API_TOKEN`：API token，只从环境读取，不写入仓库，日志和调试输出里不出现。需要 zone、DNS 记录、zone 设置、SSL 和证书（含 Origin CA）的编辑权限，权限名以 Cloudflare 控制台为准。
+- `CLOUDFLARE_ACCOUNT_ID`：账号 ID，创建 zone 时使用。
+- `MULTIHOP_SOURCE_IP`：源站地址。IPv4 写 A 记录，IPv6 写 AAAA 记录。写不成 IP 地址就是配置错误。
+- `MULTIHOP_CERT_DIR`：源站证书和私钥的存放目录，必须在仓库之外。
+
+根域名只接受小写 ASCII 标签，用点分隔，IDN 用 punycode。不合格的根域名在发任何请求之前就被拒绝，因为它会被用作目录名。
 
 ## 添加根域名
 
-添加一条根域名时，插件用 API token 做这些事：
+添加一条根域名按下面的顺序执行。每一步都可以重复执行：重试会接着上次停下的地方继续，不会重复创建。
 
-- 写被代理的 `@`
-- 写被代理的 `*`
-- 配置泛域名证书
-- 让边缘证书配合源站的 Cloudflare Origin CA
+1. **zone**：先按名字查。账号里已有就直接用，不再创建。没有就创建，并把 Cloudflare 返回的 `name_servers` 带回给调用方。
+2. **`@` 和 `*` 记录**：各写一条被代理（`proxied=true`）的记录，内容是源站地址。按完整名字（`根域名`、`*.根域名`）查找已有记录：
+   - 已有一条类型、地址、代理状态都符合的，直接使用它的 ID，不重复创建。
+   - 同名已有别的记录，不覆盖、不新建，这一步失败，原因里写明冲突的那条。
+   - 每写成一条，立刻把 ID 交给核心存储。
+3. **源站证书**：在本机生成 ECDSA 密钥和 CSR，用 Origin CA 为 `根域名` 和 `*.根域名` 签证书。私钥不离开这台机器。本机已有这个域名的证书和私钥，就不再签发。
+4. **SSL 模式**：设为 Full (strict)，API 值是 `strict`。Cloudflare 回报的值不是 `strict` 就算失败。
+5. **NS 是否已切**：只看 zone 的状态，`active` 是已切，`pending` 是未切。不做任何 DNS 查询。
+6. **边缘证书**：用 Cloudflare 的通用证书。证书包类型是 universal、状态是 active，并且覆盖根域名和 `*.根域名`，才算成功。还没有就是失败，稍后重试。
 
-`@` 和 `*` 都要被代理，流量经过 Cloudflare 再到同一台源站。这和架构里的「所有域名解析到同一台服务器」是同一件事。
+NS 切换不能靠 API 完成，要在注册商或当前的 NS 托管处改成返回的 NS。
 
-自定义前缀和随机前缀都不需要逐条解析。`*` 已经覆盖这些二级前缀。
+## 结果
 
-泛域名证书要可用，并且源站的 Cloudflare Origin CA 已经配好，才算证书成功。
+每次添加都返回一份结果：状态、停在哪一步、原因、zone ID、两条记录 ID、证书路径、NS。
 
-## 进入池子
+| 状态 | 含义 |
+| --- | --- |
+| `success` | zone 是 active，记录、源站证书、SSL 模式、边缘证书都就绪 |
+| `dns_failed` | zone、`@` 或 `*` 这一步失败 |
+| `cert_failed` | 源站证书、SSL 模式或边缘证书这一步失败 |
+| `ns_not_switched` | zone 还是 pending |
+| `config_error` | 环境变量缺失或无效，或根域名不合格，什么都没做 |
 
-DNS 和证书都成功之后，根域名才进入池子。有一项没成功，这条根域名就不进入池子。
+失败时结果里写明停在哪一步（zone、`@` 记录、`*` 记录、源站证书、SSL 模式、边缘证书）和原因。已经写成功的部分照常返回，不会因为后面失败而丢掉。
 
-批量添加时，每一条根域名仍单独判断。成功的进入对应的池，没成功的不进入。
+### NS 未切
 
-NS 还没有切到 Cloudflare 时，不能把 DNS 算成功，根域名也不进入池子。
+zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这时 `@`、`*` 记录、源站证书和 SSL 模式照常完成，边缘证书要等 zone 变成 active 才有，所以不检查。这条根域名不入池。NS 切好之后，对同一条根域名再添加一次：zone、记录、证书都复用，只补上边缘证书检查，通过就入池。
+
+## 入池
+
+入池由核心决定。核心拿到结果后：
+
+- 状态是 `success`，并且结果已存入存储，才把这条根域名设为已入池。
+- 其他任何状态，或者存储失败，这条根域名都保持未入池，原因写在结果里。
+- 添加前这条根域名必须已经在池子列表里（未入池）。不在列表里的直接拒绝，不发请求。
+
+## 批量
+
+批量添加和批量删除都是逐条处理，一条失败不影响其他条，结果按输入顺序返回。
+
+添加的每条结果包含：是否入池、状态、失败的那一步、原因、新建 zone 时要切换的 NS。删除的每条结果包含：是否已删除、原因。
+
+## 证书存放
+
+证书和私钥放在 `MULTIHOP_CERT_DIR/根域名/` 下，每个根域名一个目录，互不覆盖：
+
+- `origin.pem`：源站证书
+- `origin.key`：私钥
+
+这个目录不进仓库。Unix 上目录权限是 0700，私钥文件是 0600。Windows 没有权限位，私钥的访问范围由 `MULTIHOP_CERT_DIR` 的 ACL 决定，部署时要把这个目录限制为服务账号可读。源站证书有效期 15 年（Origin CA 的最长值）。
+
+## 存储
+
+核心把每条根域名的状态存在 SQLite 的 `cloudflare_metadata` 表里，重启不丢：
+
+- `zone_id`、`at_record_id`、`wildcard_record_id`：删除用这三个。
+- `cert_configured`、`ns_switched`：证书是否就绪、NS 是否已切。
+- `cert_path`、`cert_key_path`：证书和私钥的位置。
+- `status`、`failed_step`、`last_error`：最近一次的状态、停在哪一步、原因。
+- `ns_records`：zone 还是 pending 时要切换的 NS。
+
+每一步写成功就存一次，所以 `@` 写成功、`*` 失败时，`@` 的 ID 已经在存储里。下次重试或删除能处理这部分。重试时如果前一次已经存下的记录 ID 这一次没走到，也不会被清掉。
+
+旧版本的数据库在启动时自动补上新增的列，已有的行保留，状态是 `unknown`。
 
 ## 删除
 
-删除域名时，核心只删除池子里的记录，不要求改写已经存下来的主机名。插件用 API 删除这条根域名对应的 Cloudflare 记录，也就是添加时写上的 `@` 和 `*`。
+删除一条根域名时，核心先从 `cloudflare_metadata` 读出 zone ID 和两条记录 ID，再让插件按 ID 删除 `@` 和 `*`。因为 ID 在存储里，重启之后也能删。
 
-批量删除时，每一条都按这一条处理。
+- 两条都删掉（Cloudflare 已经没有的记录也算删掉），核心再删存储里的元数据和池子里的那条记录。
+- 有一条删不掉，没删掉的记录 ID 留在存储里，状态是 `delete_failed`，原因写在结果里。这条根域名先退出池子，但记录保留，之后可以重试删除。
+- 只写了 `@` 就失败的根域名，删除时只删存在的那一条。
 
-## 还没有 zone
+删除只动记录和池子。zone、已经签发的源站证书、本机证书文件、SSL 模式都不动。核心也不改写已经存下的主机名。
 
-账号里还没有这个 zone 时，插件创建 zone，并显示 NS。
+## API 文档引用
 
-NS 切换不能只靠 DNS API 完成。注册商或当前的 NS 托管处要把 NS 改成这里显示的 NS。DNS API 写不了这一步。
+对应的端点在代码注释里也写了文档链接：
 
-账号里已经有这个 zone 时，不重复创建。插件直接写被代理的 `@` 和 `*`，并配置上面的证书。根域名仍然要等 DNS 和证书都成功，才进入池子。
+- 查询 zone：https://developers.cloudflare.com/api/resources/zones/methods/list/
+- 创建 zone：https://developers.cloudflare.com/api/resources/zones/methods/create/
+- 查询 DNS 记录：https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/
+- 创建 DNS 记录：https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/
+- 删除 DNS 记录：https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/delete/
+- Origin CA 证书：https://developers.cloudflare.com/api/resources/origin_ca_certificates/methods/create/
+- SSL 模式：https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/edit/ 和 https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/
+- 通用证书包：https://developers.cloudflare.com/api/resources/ssl/subresources/certificate_packs/methods/list/ 和 https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/

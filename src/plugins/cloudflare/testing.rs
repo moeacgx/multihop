@@ -1,0 +1,233 @@
+//! Mock Cloudflare client for tests. No request ever leaves the process.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use super::types::{CloudflareError, DnsRecord, HttpClient, ZoneInfo};
+
+pub struct MockState {
+    /// Zones by domain name
+    pub zones: HashMap<String, ZoneInfo>,
+    pub zone_status_on_create: String,
+    /// (zone id, record)
+    pub records: Vec<(String, DnsRecord)>,
+    pub next_id: u32,
+    /// Every client call, e.g. `create_zone example.com`
+    pub calls: Vec<String>,
+    pub fail_get_zone: HashSet<String>,
+    pub fail_create_zone: bool,
+    pub fail_create_record_names: HashSet<String>,
+    pub fail_origin_cert: bool,
+    pub fail_ssl: bool,
+    pub edge_active: bool,
+    pub fail_delete_ids: HashSet<String>,
+}
+
+#[derive(Clone)]
+pub struct MockClient(Arc<Mutex<MockState>>);
+
+pub fn zone_info(domain: &str, status: &str) -> ZoneInfo {
+    ZoneInfo {
+        zone_id: format!("zone-{}", domain),
+        ns_records: vec![
+            "ada.ns.cloudflare.com".to_string(),
+            "bob.ns.cloudflare.com".to_string(),
+        ],
+        status: status.to_string(),
+    }
+}
+
+impl MockClient {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(MockState {
+            zones: HashMap::new(),
+            zone_status_on_create: "pending".to_string(),
+            records: Vec::new(),
+            next_id: 0,
+            calls: Vec::new(),
+            fail_get_zone: HashSet::new(),
+            fail_create_zone: false,
+            fail_create_record_names: HashSet::new(),
+            fail_origin_cert: false,
+            fail_ssl: false,
+            edge_active: true,
+            fail_delete_ids: HashSet::new(),
+        })))
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, MockState> {
+        self.0.lock().unwrap()
+    }
+
+    /// Number of calls that start with `prefix`
+    pub fn count(&self, prefix: &str) -> usize {
+        self.state()
+            .calls
+            .iter()
+            .filter(|c| c.starts_with(prefix))
+            .count()
+    }
+
+    pub fn add_zone(&self, domain: &str, status: &str) {
+        self.state()
+            .zones
+            .insert(domain.to_string(), zone_info(domain, status));
+    }
+
+    pub fn add_record(
+        &self,
+        domain: &str,
+        name: &str,
+        record_type: &str,
+        content: &str,
+        proxied: bool,
+    ) {
+        let mut state = self.state();
+        state.next_id += 1;
+        let record = DnsRecord {
+            id: format!("pre-{}", state.next_id),
+            record_type: record_type.to_string(),
+            name: name.to_string(),
+            content: content.to_string(),
+            proxied,
+        };
+        state.records.push((format!("zone-{}", domain), record));
+    }
+}
+
+impl HttpClient for MockClient {
+    fn get_zone(&self, domain: &str, _token: &str) -> Result<Option<ZoneInfo>, CloudflareError> {
+        let mut state = self.state();
+        state.calls.push(format!("get_zone {}", domain));
+        if state.fail_get_zone.contains(domain) {
+            return Err(CloudflareError::ApiError("zone lookup failed".to_string()));
+        }
+        Ok(state.zones.get(domain).cloned())
+    }
+
+    fn create_zone(
+        &self,
+        domain: &str,
+        _account_id: &str,
+        _token: &str,
+    ) -> Result<ZoneInfo, CloudflareError> {
+        let mut state = self.state();
+        state.calls.push(format!("create_zone {}", domain));
+        if state.fail_create_zone {
+            return Err(CloudflareError::ApiError(
+                "zone creation failed".to_string(),
+            ));
+        }
+        let zone = zone_info(domain, &state.zone_status_on_create.clone());
+        state.zones.insert(domain.to_string(), zone.clone());
+        Ok(zone)
+    }
+
+    fn find_dns_records(
+        &self,
+        zone_id: &str,
+        name: &str,
+        _token: &str,
+    ) -> Result<Vec<DnsRecord>, CloudflareError> {
+        let mut state = self.state();
+        state.calls.push(format!("find_dns_records {}", name));
+        Ok(state
+            .records
+            .iter()
+            .filter(|(zone, r)| zone == zone_id && r.name == name)
+            .map(|(_, r)| r.clone())
+            .collect())
+    }
+
+    fn create_dns_record(
+        &self,
+        zone_id: &str,
+        name: &str,
+        content: &str,
+        _token: &str,
+    ) -> Result<DnsRecord, CloudflareError> {
+        let mut state = self.state();
+        state.calls.push(format!("create_dns_record {}", name));
+        if state.fail_create_record_names.contains(name) {
+            return Err(CloudflareError::DnsRecordFailed(format!(
+                "cannot create {}",
+                name
+            )));
+        }
+        state.next_id += 1;
+        let record_type = match content.parse::<IpAddr>() {
+            Ok(IpAddr::V6(_)) => "AAAA",
+            _ => "A",
+        };
+        let record = DnsRecord {
+            id: format!("rec-{}", state.next_id),
+            record_type: record_type.to_string(),
+            name: name.to_string(),
+            content: content.to_string(),
+            proxied: true,
+        };
+        state.records.push((zone_id.to_string(), record.clone()));
+        Ok(record)
+    }
+
+    fn delete_dns_record(
+        &self,
+        _zone_id: &str,
+        record_id: &str,
+        _token: &str,
+    ) -> Result<(), CloudflareError> {
+        let mut state = self.state();
+        state.calls.push(format!("delete_dns_record {}", record_id));
+        if state.fail_delete_ids.contains(record_id) {
+            return Err(CloudflareError::DnsRecordFailed(
+                "delete refused".to_string(),
+            ));
+        }
+        // an unknown ID is already gone, which counts as deleted
+        state.records.retain(|(_, r)| r.id != record_id);
+        Ok(())
+    }
+
+    fn issue_origin_certificate(
+        &self,
+        hostnames: &[String],
+        _csr_pem: &str,
+        _token: &str,
+    ) -> Result<String, CloudflareError> {
+        let mut state = self.state();
+        state
+            .calls
+            .push(format!("issue_origin_certificate {}", hostnames.join(",")));
+        if state.fail_origin_cert {
+            return Err(CloudflareError::CertificateFailed(
+                "origin CA refused".to_string(),
+            ));
+        }
+        Ok("-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n".to_string())
+    }
+
+    fn set_ssl_mode_strict(&self, zone_id: &str, _token: &str) -> Result<(), CloudflareError> {
+        let mut state = self.state();
+        state.calls.push(format!("set_ssl_mode_strict {}", zone_id));
+        if state.fail_ssl {
+            return Err(CloudflareError::CertificateFailed(
+                "ssl setting refused".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn edge_certificate_active(
+        &self,
+        zone_id: &str,
+        _hostnames: &[String],
+        _token: &str,
+    ) -> Result<bool, CloudflareError> {
+        let mut state = self.state();
+        state
+            .calls
+            .push(format!("edge_certificate_active {}", zone_id));
+        Ok(state.edge_active)
+    }
+}

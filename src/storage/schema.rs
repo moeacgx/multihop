@@ -91,5 +91,103 @@ pub fn initialize_schema(conn: &Connection) -> SqlResult<()> {
         [],
     )?;
 
+    // Cloudflare metadata table - stores zone/record IDs and cert status for each root domain
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cloudflare_metadata (
+            root_domain TEXT PRIMARY KEY,
+            zone_id TEXT NOT NULL,
+            at_record_id TEXT,
+            wildcard_record_id TEXT,
+            cert_configured INTEGER NOT NULL DEFAULT 0 CHECK(cert_configured IN (0, 1)),
+            ns_switched INTEGER NOT NULL DEFAULT 0 CHECK(ns_switched IN (0, 1)),
+            cert_path TEXT,
+            cert_key_path TEXT,
+            status TEXT NOT NULL DEFAULT 'unknown',
+            failed_step TEXT,
+            last_error TEXT,
+            ns_records TEXT,
+            FOREIGN KEY (root_domain) REFERENCES root_domains(root_domain) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
+    migrate_cloudflare_metadata(conn)?;
+
     Ok(())
+}
+
+/// Databases created before the failure-state columns existed get them added in place;
+/// the rows they already hold are kept.
+fn migrate_cloudflare_metadata(conn: &Connection) -> SqlResult<()> {
+    const COLUMNS: [(&str, &str); 4] = [
+        ("status", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("failed_step", "TEXT"),
+        ("last_error", "TEXT"),
+        ("ns_records", "TEXT"),
+    ];
+    let mut existing: Vec<String> = Vec::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(cloudflare_metadata)")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for name in names {
+            existing.push(name?);
+        }
+    }
+    for (name, definition) in COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE cloudflare_metadata ADD COLUMN {} {}",
+                    name, definition
+                ),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_cloudflare_table_is_migrated_and_keeps_its_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cloudflare_metadata (
+                root_domain TEXT PRIMARY KEY,
+                zone_id TEXT NOT NULL,
+                at_record_id TEXT,
+                wildcard_record_id TEXT,
+                cert_configured INTEGER NOT NULL DEFAULT 0,
+                ns_switched INTEGER NOT NULL DEFAULT 0,
+                cert_path TEXT,
+                cert_key_path TEXT
+            );
+            INSERT INTO cloudflare_metadata (root_domain, zone_id, at_record_id) VALUES ('old.com', 'z1', 'r1');",
+        )
+        .unwrap();
+
+        initialize_schema(&conn).unwrap();
+        // running it again must not fail on the columns that now exist
+        initialize_schema(&conn).unwrap();
+
+        let (zone, at, status): (String, String, String) = conn
+            .query_row(
+                "SELECT zone_id, at_record_id, status FROM cloudflare_metadata WHERE root_domain = 'old.com'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (zone.as_str(), at.as_str(), status.as_str()),
+            ("z1", "r1", "unknown")
+        );
+        conn.execute(
+            "SELECT failed_step, last_error, ns_records FROM cloudflare_metadata",
+            [],
+        )
+        .ok();
+    }
 }
