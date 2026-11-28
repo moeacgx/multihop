@@ -2,7 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 /// Domain color reported by monitor plugin
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 pub enum DomainColor {
     Normal,

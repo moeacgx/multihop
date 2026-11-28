@@ -2,7 +2,7 @@
 
 本文是已经确认的行为。架构边界在 `docs/architecture.md`。颜色怎么算在 `docs/plugins/monitor.md`。DNS 和证书在 `docs/plugins/cloudflare.md`。
 
-仓库有完整的跳转引擎和页面层，但缺少 HTTP 服务器（issue #5）。
+仓库有完整的跳转引擎、页面层和管理后台。管理后台的登录、会话和接口见 `docs/architecture.md` 的「管理员」一节。
 
 ## 入口
 

@@ -1,13 +1,23 @@
+﻿mod admin;
 mod core;
 mod page;
 mod plugins;
 mod storage;
 
 use std::env;
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
-fn main() {
-    println!("Multihop core skeleton");
+#[tokio::main]
+async fn main() {
+    // Initialize tracing
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .init();
+
+    tracing::info!("Starting Multihop");
 
     // Get storage path from environment or use default
     let storage_path = env::var("MULTIHOP_DB_PATH")
@@ -19,7 +29,7 @@ fn main() {
             path
         });
 
-    println!("Using database: {}", storage_path.display());
+    tracing::info!("Using database: {}", storage_path.display());
 
     // Initialize storage
     let storage = storage::Storage::open(&storage_path).expect("Failed to initialize storage");
@@ -30,7 +40,51 @@ fn main() {
     // Initialize core with file-based storage
     let _core = core::Core::with_storage(storage, plugin_host);
 
-    println!("Core initialized with persistent storage");
+    tracing::info!("Core initialized with persistent storage");
+
+    // Initialize admin credentials from environment
+    let admin_username = env::var("ADMIN_USERNAME").unwrap_or_else(|_| "admin".to_string());
+    let admin_password = env::var("ADMIN_PASSWORD").expect(
+        "ADMIN_PASSWORD environment variable is required. Set it to configure admin access.",
+    );
+
+    let credentials = admin::Credentials::from_password(admin_username.clone(), &admin_password)
+        .expect("Failed to hash admin password");
+
+    let auth = admin::AdminAuth::new(Some(credentials));
+
+    tracing::info!("Admin user configured: {}", admin_username);
+
+    // Reopen storage for admin interface
+    let admin_storage =
+        storage::Storage::open(&storage_path).expect("Failed to open storage for admin");
+
+    // Create app state
+    let app_state = admin::handlers::AppState {
+        storage: Arc::new(Mutex::new(admin_storage)),
+        auth,
+    };
+
+    // Create router
+    let app = admin::create_admin_router(app_state);
+
+    // Get admin port from environment or use default
+    let admin_port = env::var("ADMIN_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3000);
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], admin_port));
+    tracing::info!("Admin interface listening on http://{}", addr);
+
+    // Start server
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("Failed to bind admin server");
+
+    axum::serve(listener, app)
+        .await
+        .expect("Failed to start admin server");
 }
 
 #[cfg(test)]
@@ -541,5 +595,90 @@ mod tests {
         // Cleanup
         fs::remove_file(&db_path).ok();
         fs::remove_dir(&temp_dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod admin_integration_tests {
+    use super::*;
+    use crate::admin::{AdminAuth, Credentials};
+    use crate::storage::Storage;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+    use tower::ServiceExt;
+
+    async fn create_test_app() -> axum::Router {
+        let storage = Storage::in_memory().unwrap();
+        let creds = Credentials::from_password("admin".to_string(), "testpass").unwrap();
+        let auth = AdminAuth::new(Some(creds));
+
+        let state = admin::handlers::AppState {
+            storage: Arc::new(Mutex::new(storage)),
+            auth,
+        };
+
+        admin::create_admin_router(state)
+    }
+
+    #[tokio::test]
+    async fn test_admin_not_authenticated_cannot_access_dashboard() {
+        let app = create_test_app().await;
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/dashboard")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_admin_not_authenticated_cannot_add_domain() {
+        let app = create_test_app().await;
+
+        let body = serde_json::json!({
+            "root_domain": "test.com",
+            "pool": "entry",
+            "prefix": "t",
+            "note": null
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/api/domains")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_admin_login_page_accessible() {
+        let app = create_test_app().await;
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/login")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }

@@ -220,6 +220,30 @@ impl Storage {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Update a URL record
+    pub fn update_url(&mut self, url: UrlRecord) -> StorageResult<()> {
+        let id = url.id.ok_or(StorageError::UrlNotFound(0))?;
+        let rows = self.conn.execute(
+            "UPDATE urls SET name = ?2, link = ?3, note = ?4, entry_domain = ?5, transit_layers = ?6, exit_mode = ?7, transit_page_override = ?8, exit_page_override = ?9
+             WHERE id = ?1",
+            (
+                id,
+                &url.name,
+                &url.link,
+                &url.note,
+                &url.entry_domain,
+                url.transit_layers,
+                url.exit_mode.to_string(),
+                url.transit_page_override.to_string(),
+                url.exit_page_override.to_string(),
+            ),
+        )?;
+        if rows == 0 {
+            return Err(StorageError::UrlNotFound(id));
+        }
+        Ok(())
+    }
+
     /// Get a URL record by ID
     pub fn get_url(&self, id: i64) -> StorageResult<UrlRecord> {
         self.conn

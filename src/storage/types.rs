@@ -1,9 +1,10 @@
 use crate::plugins::DomainColor;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
 /// Domain pool type
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DomainPool {
     Entry,
     Transit,
@@ -33,7 +34,7 @@ impl FromStr for DomainPool {
 }
 
 /// Exit mode for a URL
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[allow(dead_code)] // Public API used in tests
 pub enum ExitMode {
     #[default]
@@ -62,7 +63,7 @@ impl FromStr for ExitMode {
 }
 
 /// Page override setting (three-way)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[allow(dead_code)] // Public API used in tests
 pub enum PageOverride {
     #[default]
@@ -94,7 +95,7 @@ impl FromStr for PageOverride {
 }
 
 /// Root domain record in a pool
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)] // Public API used in tests
 pub struct RootDomainRecord {
     pub root_domain: String,
@@ -107,7 +108,7 @@ pub struct RootDomainRecord {
 }
 
 /// URL record
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)] // Public API used in tests
 pub struct UrlRecord {
     pub id: Option<i64>,
@@ -122,7 +123,7 @@ pub struct UrlRecord {
 }
 
 /// Category record
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)] // Public API used in tests
 pub struct CategoryRecord {
     pub id: Option<i64>,
@@ -131,7 +132,7 @@ pub struct CategoryRecord {
 }
 
 /// Global switches record
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)] // Public API used in tests
 pub struct SwitchesRecord {
     pub dispatch: bool,     // default false
