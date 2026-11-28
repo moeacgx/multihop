@@ -1,0 +1,381 @@
+mod schema;
+mod types;
+
+pub use crate::plugins::DomainColor;
+pub use types::*;
+
+use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("Database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("Domain not found: {0}")]
+    DomainNotFound(String),
+    #[error("URL not found: {0}")]
+    UrlNotFound(i64),
+    #[error("Category not found: {0}")]
+    CategoryNotFound(i64),
+    #[error("Domain already exists in another pool: {0}")]
+    DomainInAnotherPool(String),
+}
+
+pub type StorageResult<T> = Result<T, StorageError>;
+
+/// Storage layer using SQLite
+pub struct Storage {
+    conn: Connection,
+}
+
+impl Storage {
+    /// Open or create storage at the given path
+    pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
+        let conn = Connection::open(path)?;
+        schema::initialize_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Open in-memory database for testing
+    pub fn in_memory() -> StorageResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        schema::initialize_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Add a root domain to a specific pool
+    pub fn add_domain(&mut self, domain: RootDomainRecord) -> StorageResult<()> {
+        // Check if domain already exists in any pool
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT pool FROM root_domains WHERE root_domain = ?1",
+                [&domain.root_domain],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(existing_pool) = existing {
+            if existing_pool != domain.pool {
+                return Err(StorageError::DomainInAnotherPool(domain.root_domain));
+            }
+            // Same pool, update
+            self.conn.execute(
+                "UPDATE root_domains SET prefix = ?2, note = ?3, color = ?4, reason = ?5, pooled = ?6
+                 WHERE root_domain = ?1",
+                (
+                    &domain.root_domain,
+                    &domain.prefix,
+                    &domain.note,
+                    domain.color.as_ref().map(|c| c.to_string()),
+                    &domain.reason,
+                    domain.pooled,
+                ),
+            )?;
+        } else {
+            // Insert new
+            self.conn.execute(
+                "INSERT INTO root_domains (root_domain, pool, prefix, note, color, reason, pooled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (
+                    &domain.root_domain,
+                    &domain.pool,
+                    &domain.prefix,
+                    &domain.note,
+                    domain.color.as_ref().map(|c| c.to_string()),
+                    &domain.reason,
+                    domain.pooled,
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Get a root domain record
+    pub fn get_domain(&self, root_domain: &str) -> StorageResult<RootDomainRecord> {
+        self.conn
+            .query_row(
+                "SELECT root_domain, pool, prefix, note, color, reason, pooled
+                 FROM root_domains WHERE root_domain = ?1",
+                [root_domain],
+                |row| {
+                    Ok(RootDomainRecord {
+                        root_domain: row.get(0)?,
+                        pool: row.get(1)?,
+                        prefix: row.get(2)?,
+                        note: row.get(3)?,
+                        color: row
+                            .get::<_, Option<String>>(4)?
+                            .and_then(|s| s.parse().ok()),
+                        reason: row.get(5)?,
+                        pooled: row.get(6)?,
+                    })
+                },
+            )
+            .map_err(|_| StorageError::DomainNotFound(root_domain.to_string()))
+    }
+
+    /// List all domains in a specific pool
+    pub fn list_domains_by_pool(&self, pool: &str) -> StorageResult<Vec<RootDomainRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT root_domain, pool, prefix, note, color, reason, pooled
+             FROM root_domains WHERE pool = ?1 ORDER BY root_domain",
+        )?;
+        let domains = stmt
+            .query_map([pool], |row| {
+                Ok(RootDomainRecord {
+                    root_domain: row.get(0)?,
+                    pool: row.get(1)?,
+                    prefix: row.get(2)?,
+                    note: row.get(3)?,
+                    color: row
+                        .get::<_, Option<String>>(4)?
+                        .and_then(|s| s.parse().ok()),
+                    reason: row.get(5)?,
+                    pooled: row.get(6)?,
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(domains)
+    }
+
+    /// Delete domains by root domain names
+    pub fn delete_domains(&mut self, root_domains: &[String]) -> StorageResult<usize> {
+        let mut deleted = 0;
+        for domain in root_domains {
+            deleted += self
+                .conn
+                .execute("DELETE FROM root_domains WHERE root_domain = ?1", [domain])?;
+        }
+        Ok(deleted)
+    }
+
+    /// Update domain color and reason (called when monitor plugin reports)
+    pub fn update_domain_status(
+        &mut self,
+        root_domain: &str,
+        color: DomainColor,
+        reason: String,
+    ) -> StorageResult<()> {
+        let rows = self.conn.execute(
+            "UPDATE root_domains SET color = ?2, reason = ?3 WHERE root_domain = ?1",
+            (root_domain, color.to_string(), reason),
+        )?;
+        if rows == 0 {
+            return Err(StorageError::DomainNotFound(root_domain.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Create a URL record
+    pub fn create_url(&mut self, url: UrlRecord) -> StorageResult<i64> {
+        self.conn.execute(
+            "INSERT INTO urls (name, link, note, entry_domain, transit_layers, exit_mode, transit_page_override, exit_page_override)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (
+                &url.name,
+                &url.link,
+                &url.note,
+                &url.entry_domain,
+                url.transit_layers,
+                url.exit_mode.to_string(),
+                url.transit_page_override.to_string(),
+                url.exit_page_override.to_string(),
+            ),
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Get a URL record by ID
+    pub fn get_url(&self, id: i64) -> StorageResult<UrlRecord> {
+        self.conn
+            .query_row(
+                "SELECT id, name, link, note, entry_domain, transit_layers, exit_mode, transit_page_override, exit_page_override
+                 FROM urls WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(UrlRecord {
+                        id: Some(row.get(0)?),
+                        name: row.get(1)?,
+                        link: row.get(2)?,
+                        note: row.get(3)?,
+                        entry_domain: row.get(4)?,
+                        transit_layers: row.get(5)?,
+                        exit_mode: row.get::<_, String>(6)?.parse().unwrap(),
+                        transit_page_override: row.get::<_, String>(7)?.parse().unwrap(),
+                        exit_page_override: row.get::<_, String>(8)?.parse().unwrap(),
+                    })
+                },
+            )
+            .map_err(|_| StorageError::UrlNotFound(id))
+    }
+
+    /// List all URLs
+    pub fn list_urls(&self) -> StorageResult<Vec<UrlRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, link, note, entry_domain, transit_layers, exit_mode, transit_page_override, exit_page_override
+             FROM urls ORDER BY id",
+        )?;
+        let urls = stmt
+            .query_map([], |row| {
+                Ok(UrlRecord {
+                    id: Some(row.get(0)?),
+                    name: row.get(1)?,
+                    link: row.get(2)?,
+                    note: row.get(3)?,
+                    entry_domain: row.get(4)?,
+                    transit_layers: row.get(5)?,
+                    exit_mode: row.get::<_, String>(6)?.parse().unwrap(),
+                    transit_page_override: row.get::<_, String>(7)?.parse().unwrap(),
+                    exit_page_override: row.get::<_, String>(8)?.parse().unwrap(),
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(urls)
+    }
+
+    /// Delete a URL
+    pub fn delete_url(&mut self, id: i64) -> StorageResult<()> {
+        // Delete category associations first
+        self.conn
+            .execute("DELETE FROM url_categories WHERE url_id = ?1", [id])?;
+        let rows = self.conn.execute("DELETE FROM urls WHERE id = ?1", [id])?;
+        if rows == 0 {
+            return Err(StorageError::UrlNotFound(id));
+        }
+        Ok(())
+    }
+
+    /// Create a category
+    pub fn create_category(&mut self, name: String, note: Option<String>) -> StorageResult<i64> {
+        self.conn.execute(
+            "INSERT INTO categories (name, note) VALUES (?1, ?2)",
+            (&name, &note),
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Get a category by ID
+    pub fn get_category(&self, id: i64) -> StorageResult<CategoryRecord> {
+        self.conn
+            .query_row(
+                "SELECT id, name, note FROM categories WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(CategoryRecord {
+                        id: Some(row.get(0)?),
+                        name: row.get(1)?,
+                        note: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|_| StorageError::CategoryNotFound(id))
+    }
+
+    /// List all categories
+    pub fn list_categories(&self) -> StorageResult<Vec<CategoryRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, note FROM categories ORDER BY name")?;
+        let categories = stmt
+            .query_map([], |row| {
+                Ok(CategoryRecord {
+                    id: Some(row.get(0)?),
+                    name: row.get(1)?,
+                    note: row.get(2)?,
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(categories)
+    }
+
+    /// Add URL to category
+    pub fn add_url_to_category(&mut self, url_id: i64, category_id: i64) -> StorageResult<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO url_categories (url_id, category_id) VALUES (?1, ?2)",
+            (url_id, category_id),
+        )?;
+        Ok(())
+    }
+
+    /// Remove URL from category
+    pub fn remove_url_from_category(&mut self, url_id: i64, category_id: i64) -> StorageResult<()> {
+        self.conn.execute(
+            "DELETE FROM url_categories WHERE url_id = ?1 AND category_id = ?2",
+            (url_id, category_id),
+        )?;
+        Ok(())
+    }
+
+    /// Get all categories for a URL
+    pub fn get_url_categories(&self, url_id: i64) -> StorageResult<Vec<CategoryRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name, c.note FROM categories c
+             INNER JOIN url_categories uc ON c.id = uc.category_id
+             WHERE uc.url_id = ?1 ORDER BY c.name",
+        )?;
+        let categories = stmt
+            .query_map([url_id], |row| {
+                Ok(CategoryRecord {
+                    id: Some(row.get(0)?),
+                    name: row.get(1)?,
+                    note: row.get(2)?,
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(categories)
+    }
+
+    /// Get all URLs in a category
+    pub fn get_category_urls(&self, category_id: i64) -> StorageResult<Vec<UrlRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT u.id, u.name, u.link, u.note, u.entry_domain, u.transit_layers, u.exit_mode, u.transit_page_override, u.exit_page_override
+             FROM urls u
+             INNER JOIN url_categories uc ON u.id = uc.url_id
+             WHERE uc.category_id = ?1 ORDER BY u.name",
+        )?;
+        let urls = stmt
+            .query_map([category_id], |row| {
+                Ok(UrlRecord {
+                    id: Some(row.get(0)?),
+                    name: row.get(1)?,
+                    link: row.get(2)?,
+                    note: row.get(3)?,
+                    entry_domain: row.get(4)?,
+                    transit_layers: row.get(5)?,
+                    exit_mode: row.get::<_, String>(6)?.parse().unwrap(),
+                    transit_page_override: row.get::<_, String>(7)?.parse().unwrap(),
+                    exit_page_override: row.get::<_, String>(8)?.parse().unwrap(),
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(urls)
+    }
+
+    /// Get global switches
+    pub fn get_switches(&self) -> StorageResult<SwitchesRecord> {
+        self.conn
+            .query_row(
+                "SELECT dispatch, transit_page, exit_page FROM switches WHERE id = 1",
+                [],
+                |row| {
+                    Ok(SwitchesRecord {
+                        dispatch: row.get(0)?,
+                        transit_page: row.get(1)?,
+                        exit_page: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// Update global switches
+    pub fn update_switches(&mut self, switches: SwitchesRecord) -> StorageResult<()> {
+        self.conn.execute(
+            "UPDATE switches SET dispatch = ?1, transit_page = ?2, exit_page = ?3 WHERE id = 1",
+            (switches.dispatch, switches.transit_page, switches.exit_page),
+        )?;
+        Ok(())
+    }
+}

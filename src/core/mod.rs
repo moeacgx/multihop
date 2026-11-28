@@ -3,37 +3,30 @@ mod jump_engine;
 mod switches;
 
 use crate::plugins::{DomainColor, PluginHost};
-
-pub use domain_pool::DomainPool;
-pub use jump_engine::JumpEngine;
-pub use switches::Switches;
+use crate::storage::{Storage, StorageResult};
+use jump_engine::JumpEngine;
 
 /// Core owns the three domain pools, jump engine, three global switches, and plugin host
 #[allow(dead_code)]
 pub struct Core {
-    /// Entry domain pool
-    entry_pool: DomainPool,
-    /// Transit domain pool
-    transit_pool: DomainPool,
-    /// Exit domain pool
-    exit_pool: DomainPool,
+    /// Storage layer
+    storage: Storage,
     /// Jump engine
     jump_engine: JumpEngine,
-    /// Three global switches: dispatch, transit page, exit page
-    switches: Switches,
-    /// Plugin host
+    /// Plugin host (doesn't store color/reason anymore)
     plugin_host: PluginHost,
 }
 
 #[allow(dead_code)]
 impl Core {
     pub fn new(plugin_host: PluginHost) -> Self {
+        Self::with_storage(Storage::in_memory().unwrap(), plugin_host)
+    }
+
+    pub fn with_storage(storage: Storage, plugin_host: PluginHost) -> Self {
         Self {
-            entry_pool: DomainPool::new(),
-            transit_pool: DomainPool::new(),
-            exit_pool: DomainPool::new(),
+            storage,
             jump_engine: JumpEngine::new(),
-            switches: Switches::new(),
             plugin_host,
         }
     }
@@ -48,11 +41,34 @@ impl Core {
         &mut self.plugin_host
     }
 
-    /// Get domain color reported by monitor plugin
-    /// Returns None if not yet reported
+    /// Get storage reference
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    /// Get mutable storage reference
+    pub fn storage_mut(&mut self) -> &mut Storage {
+        &mut self.storage
+    }
+
+    /// Handle domain status report from monitor plugin
+    /// This is called when plugin_host receives a report
+    pub fn handle_domain_status_report(
+        &mut self,
+        root_domain: String,
+        color: DomainColor,
+        reason: String,
+    ) -> StorageResult<()> {
+        self.storage
+            .update_domain_status(&root_domain, color, reason)
+    }
+
+    /// Get domain color from storage
+    /// Returns None if domain doesn't exist or not yet reported
     pub fn get_domain_color(&self, domain: &str) -> Option<DomainColor> {
-        self.plugin_host
-            .get_domain_status(domain)
-            .map(|(color, _)| color)
+        self.storage
+            .get_domain(domain)
+            .ok()
+            .and_then(|record| record.color)
     }
 }
