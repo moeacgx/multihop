@@ -1,7 +1,7 @@
 mod cloudflare;
 mod jump_engine;
 
-pub use jump_engine::{JumpEngine, JumpResult, LayerType};
+pub use jump_engine::{GlobalSwitches, JumpEngine, JumpResult, LayerType};
 
 use crate::plugins::{DomainColor, PluginHost};
 use crate::storage::{Storage, StorageResult};

@@ -1,6 +1,6 @@
 # 多跳跳转
 
-这个仓库已有核心骨架、两个插件（监测插件（拨测）和 Cloudflare 插件）、存储层（SQLite）、跳转引擎、页面层和管理后台。Cloudflare 插件已接入 Cloudflare API：zone、被代理的 `@` 和 `*` 记录、源站证书和边缘证书，添加和删除（含批量）经核心完成。需要的环境变量见 `docs/plugins/cloudflare.md`。
+这个仓库已有核心骨架、两个插件（监测插件（拨测）和 Cloudflare 插件）、存储层（SQLite）、跳转引擎、页面层、管理后台和 HTTP 服务。主程序启动后，带 Host 的请求会走完入口、中转、出口到目标链接的整条链路，两个插件按环境变量启动定时任务。Cloudflare 插件已接入 Cloudflare API：zone、被代理的 `@` 和 `*` 记录、源站证书和边缘证书，添加和删除（含批量）经核心完成。需要的环境变量见 `docs/plugins/cloudflare.md`。
 
 ## 文档索引
 

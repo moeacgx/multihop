@@ -34,8 +34,16 @@ pub struct Storage {
 #[allow(dead_code)] // Public API used in tests
 impl Storage {
     /// Open or create storage at the given path
+    ///
+    /// The server opens several connections to the same file (admin, visits, plugins), so the
+    /// connection waits for a competing writer instead of failing at once, and uses WAL so that
+    /// readers do not block the writer.
     pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        })?;
         schema::initialize_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -202,7 +210,15 @@ impl Storage {
     }
 
     /// Create a URL record
+    ///
+    /// The short link is fixed here: the URL gets a random short code under its entry host.
     pub fn create_url(&mut self, url: UrlRecord) -> StorageResult<i64> {
+        let id = self.insert_url_row(&url)?;
+        self.ensure_short_code(id, &url.entry_domain)?;
+        Ok(id)
+    }
+
+    fn insert_url_row(&mut self, url: &UrlRecord) -> StorageResult<i64> {
         self.conn.execute(
             "INSERT INTO urls (name, link, note, entry_domain, transit_layers, exit_mode, transit_page_override, exit_page_override)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -220,7 +236,8 @@ impl Storage {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Update a URL record
+    /// Update a URL record. When the entry host changed, the URL also gets a short code under
+    /// the new host. Short links that were already issued keep working.
     pub fn update_url(&mut self, url: UrlRecord) -> StorageResult<()> {
         let id = url.id.ok_or(StorageError::UrlNotFound(0))?;
         let rows = self.conn.execute(
@@ -241,6 +258,7 @@ impl Storage {
         if rows == 0 {
             return Err(StorageError::UrlNotFound(id));
         }
+        self.ensure_short_code(id, &url.entry_domain)?;
         Ok(())
     }
 
@@ -448,6 +466,54 @@ impl Storage {
             (entry_host, short_code, url_id),
         )?;
         Ok(())
+    }
+
+    /// Short code of a URL under the given entry host. Creates a random one when the URL has
+    /// none under that host yet.
+    pub fn ensure_short_code(&mut self, url_id: i64, entry_host: &str) -> StorageResult<String> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT short_code FROM short_codes WHERE entry_host = ?1 AND url_id = ?2 ORDER BY rowid LIMIT 1",
+                (entry_host, url_id),
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(code) = existing {
+            return Ok(code);
+        }
+        let mut rng = rand::thread_rng();
+        for _ in 0..16 {
+            let code = Self::random_short_code(&mut rng);
+            let inserted = self.conn.execute(
+                "INSERT OR IGNORE INTO short_codes (entry_host, short_code, url_id) VALUES (?1, ?2, ?3)",
+                (entry_host, &code, url_id),
+            )?;
+            if inserted == 1 {
+                return Ok(code);
+            }
+        }
+        Err(StorageError::Database(
+            rusqlite::Error::StatementChangedRows(0),
+        ))
+    }
+
+    /// All (entry host, short code) pairs of a URL
+    pub fn list_short_codes(&self, url_id: i64) -> StorageResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT entry_host, short_code FROM short_codes WHERE url_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt
+            .query_map([url_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    fn random_short_code<R: rand::Rng>(rng: &mut R) -> String {
+        const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+        (0..7)
+            .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+            .collect()
     }
 
     /// Save Cloudflare metadata for a root domain
