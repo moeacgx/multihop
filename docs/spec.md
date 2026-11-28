@@ -2,7 +2,7 @@
 
 本文是已经确认的行为。架构边界在 `docs/architecture.md`。颜色怎么算在 `docs/plugins/monitor.md`。DNS 和证书在 `docs/plugins/cloudflare.md`。
 
-仓库里还没有可运行服务。
+仓库有完整的跳转引擎和页面层，但缺少 HTTP 服务器（issue #5）。
 
 ## 入口
 
