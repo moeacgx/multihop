@@ -3,9 +3,11 @@ use crate::storage::ExitMode;
 use std::time::Duration;
 
 /// Page display duration when show_page is true
+#[allow(dead_code)] // Public API used by HTTP layer (issue #5)
 pub const PAGE_DISPLAY_DURATION: Duration = Duration::from_millis(500);
 
 /// Page action to be executed
+#[allow(dead_code)] // Public API used by HTTP layer (issue #5)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageAction {
     /// Show transit page, then continue to next hostname
@@ -36,10 +38,12 @@ pub enum PageAction {
 }
 
 /// Page layer handles page display and nesting
+#[allow(dead_code)] // Public API used by HTTP layer (issue #5)
 pub struct PageLayer {
     // No internal state - stateless execution
 }
 
+#[allow(dead_code)] // Public API used by HTTP layer (issue #5)
 impl PageLayer {
     pub fn new() -> Self {
         Self {}
@@ -225,10 +229,7 @@ mod tests {
         let actions = page_layer.plan_actions(&results, ExitMode::DirectJump);
 
         assert_eq!(actions.len(), 2);
-        assert!(matches!(
-            &actions[0],
-            PageAction::Redirect { .. }
-        ));
+        assert!(matches!(&actions[0], PageAction::Redirect { .. }));
         assert!(matches!(
             &actions[1],
             PageAction::ShowExitThenJump {

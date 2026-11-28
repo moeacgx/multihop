@@ -1,10 +1,9 @@
 mod jump_engine;
 
-pub use jump_engine::{JumpEngine, JumpResult, LayerType, GlobalSwitches};
+pub use jump_engine::{JumpEngine, JumpResult, LayerType};
 
 use crate::plugins::{DomainColor, PluginHost};
 use crate::storage::{Storage, StorageResult};
-
 
 /// Core owns the three domain pools, jump engine, three global switches, and plugin host
 #[allow(dead_code)]
