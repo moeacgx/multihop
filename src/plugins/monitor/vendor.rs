@@ -132,7 +132,7 @@ impl BoceVendor {
             .get(&url)
             .timeout(Duration::from_secs(30))
             .send()
-            .map_err(|e| VendorError::ApiError(e.to_string()))?
+            .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
             .json::<BoceCreateResponse>()
             .map_err(|e| VendorError::ApiError(e.to_string()))?;
 
@@ -159,7 +159,7 @@ impl BoceVendor {
                 .get(&url)
                 .timeout(Duration::from_secs(30))
                 .send()
-                .map_err(|e| VendorError::ApiError(e.to_string()))?
+                .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
                 .json::<BoceCurlResultResponse>()
                 .map_err(|e| VendorError::ApiError(e.to_string()))?;
 
@@ -190,7 +190,7 @@ impl BoceVendor {
             .get(&url)
             .timeout(Duration::from_secs(30))
             .send()
-            .map_err(|e| VendorError::ApiError(e.to_string()))?
+            .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
             .json::<BocePolluteResponse>()
             .map_err(|e| VendorError::ApiError(e.to_string()))?;
 
@@ -221,7 +221,7 @@ impl BoceVendor {
             .get(&url)
             .timeout(Duration::from_secs(30))
             .send()
-            .map_err(|e| VendorError::ApiError(e.to_string()))?
+            .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
             .json::<BoceCreateResponse>()
             .map_err(|e| VendorError::ApiError(e.to_string()))?;
 
@@ -247,7 +247,7 @@ impl BoceVendor {
                 .get(&url)
                 .timeout(Duration::from_secs(30))
                 .send()
-                .map_err(|e| VendorError::ApiError(e.to_string()))?
+                .map_err(|e| VendorError::ApiError(e.without_url().to_string()))?
                 .json::<BoceHijackResultResponse>()
                 .map_err(|e| VendorError::ApiError(e.to_string()))?;
 
@@ -419,5 +419,37 @@ impl MonitorVendor for MockVendor {
             .get(root_domain)
             .cloned()
             .unwrap_or(Err(VendorError::NoData))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_api_error_does_not_leak_key_in_url() {
+        // Construct a vendor with a fake API key
+        let vendor = BoceVendor {
+            client: Client::new(),
+            api_key: Some("SECRET_KEY_12345".to_string()),
+        };
+
+        // Try to connect to a non-existent local port with key in URL
+        // This will fail and generate a reqwest error that contains the URL
+        let result = vendor.create_http_task("example.com");
+
+        // The error should not contain the secret key
+        assert!(result.is_err());
+        let error_message = format!("{:?}", result.unwrap_err());
+        assert!(
+            !error_message.contains("SECRET_KEY_12345"),
+            "Error message should not contain API key: {}",
+            error_message
+        );
+        // But it should still contain some useful error information
+        assert!(
+            !error_message.is_empty(),
+            "Error message should not be empty"
+        );
     }
 }
