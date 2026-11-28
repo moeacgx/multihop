@@ -1,4 +1,5 @@
 mod core;
+mod page;
 mod plugins;
 mod storage;
 
