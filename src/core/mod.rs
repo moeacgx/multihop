@@ -75,3 +75,131 @@ impl Core {
             .and_then(|record| record.color)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::monitor::MonitorPlugin;
+    use crate::storage::{DomainPool, RootDomainRecord};
+
+    #[test]
+    fn test_monitor_does_not_toggle_dispatch_switch() {
+        let plugin_host = PluginHost::new();
+        let mut core = Core::new(plugin_host);
+
+        // Add a domain to pool
+        core.storage_mut()
+            .add_domain(RootDomainRecord {
+                root_domain: "test.com".to_string(),
+                pool: DomainPool::Entry,
+                prefix: Some("www".to_string()),
+                note: None,
+                color: None,
+                reason: None,
+                pooled: true,
+            })
+            .unwrap();
+
+        // Get initial dispatch switch state
+        let initial_switches = core.storage().get_switches().unwrap();
+        let initial_dispatch = initial_switches.dispatch;
+
+        // Simulate monitor reporting yellow
+        core.handle_domain_status_report(
+            "test.com".to_string(),
+            DomainColor::Yellow,
+            "建议处理：测试原因".to_string(),
+        )
+        .unwrap();
+
+        // Verify dispatch switch unchanged
+        let after_switches = core.storage().get_switches().unwrap();
+        assert_eq!(
+            initial_dispatch, after_switches.dispatch,
+            "Dispatch switch should not change after monitor report"
+        );
+
+        // Verify color was updated
+        let color = core.get_domain_color("test.com");
+        assert_eq!(color, Some(DomainColor::Yellow));
+    }
+
+    #[test]
+    fn test_monitor_recovery_does_not_toggle_switch() {
+        let plugin_host = PluginHost::new();
+        let mut core = Core::new(plugin_host);
+
+        // Add domain
+        core.storage_mut()
+            .add_domain(RootDomainRecord {
+                root_domain: "recover.com".to_string(),
+                pool: DomainPool::Transit,
+                prefix: None,
+                note: None,
+                color: None,
+                reason: None,
+                pooled: true,
+            })
+            .unwrap();
+
+        // Report red
+        core.handle_domain_status_report(
+            "recover.com".to_string(),
+            DomainColor::Red,
+            "立即处理：所有省份不可访问".to_string(),
+        )
+        .unwrap();
+
+        let switches_after_red = core.storage().get_switches().unwrap();
+
+        // Recover to normal
+        core.handle_domain_status_report(
+            "recover.com".to_string(),
+            DomainColor::Normal,
+            "已恢复".to_string(),
+        )
+        .unwrap();
+
+        let switches_after_recovery = core.storage().get_switches().unwrap();
+        assert_eq!(
+            switches_after_red.dispatch, switches_after_recovery.dispatch,
+            "Dispatch switch should not change when domain recovers"
+        );
+
+        // Verify color was updated to normal
+        let color = core.get_domain_color("recover.com");
+        assert_eq!(color, Some(DomainColor::Normal));
+    }
+
+    #[test]
+    fn test_monitor_plugin_integration() {
+        use crate::plugins::monitor::vendor::MockVendor;
+        use crate::plugins::monitor::vendor::ProvinceResult;
+
+        // Create mock vendor with predetermined results
+        let mut mock = MockVendor::new();
+        mock.set_result(
+            "example.com",
+            vec![
+                (
+                    "Beijing".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 0.8 },
+                ),
+                (
+                    "Shanghai".to_string(),
+                    ProvinceResult::Unavailable { failed_ratio: 0.9 },
+                ),
+                ("Guangdong".to_string(), ProvinceResult::Available),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        let monitor = MonitorPlugin::with_vendor(Box::new(mock));
+        let (color, reason) = monitor.check_domain("example.com");
+
+        assert_eq!(color, DomainColor::Yellow);
+        assert!(reason.contains("建议处理"));
+        assert!(reason.contains("2/3"));
+    }
+}
