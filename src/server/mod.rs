@@ -31,6 +31,7 @@ use crate::admin::handlers::AppState;
 use crate::admin::AdminAuth;
 use crate::core::{GlobalSwitches, JumpEngine, JumpResult};
 use crate::page::{PageAction, PageLayer};
+use crate::runtime::SharedCore;
 use crate::storage::{DomainPool, Storage};
 
 use html::{error_page, is_web_url, nested_page, stay_page, StayKind};
@@ -75,6 +76,13 @@ impl PublicConfig {
         Self { scheme, port }
     }
 
+    /// The address a visitor opens for a short link: `协议://前缀.入口域名[:端口]/短码`. The
+    /// admin shows this address, so it has to be written the way `entry_visit` reads it.
+    pub fn entry_url(&self, entry_host: &str, short_code: &str) -> String {
+        let port = self.port.map(|p| format!(":{}", p)).unwrap_or_default();
+        format!("{}://{}{}/{}", self.scheme, entry_host, port, short_code)
+    }
+
     fn hop_url(&self, hostname: &str, token: &str, index: usize) -> String {
         let port = self.port.map(|p| format!(":{}", p)).unwrap_or_default();
         format!(
@@ -101,16 +109,23 @@ pub struct PublicState {
     pub config: Arc<PublicConfig>,
 }
 
-/// The whole HTTP application: the admin under `/admin`, the jump flow for everything else
-pub fn build_app(storage: Arc<Mutex<Storage>>, auth: AdminAuth, config: PublicConfig) -> Router {
-    let admin = crate::admin::create_admin_router(AppState {
-        storage: storage.clone(),
-        auth,
-    });
+/// The whole HTTP application: the admin under `/admin`, the jump flow for everything else.
+///
+/// `storage` is the jump flow's own connection. The admin works through `core`, the same core
+/// (and so the same plugin instances) the plugin timers of `runtime.rs` use. Both connections
+/// point at one database file.
+pub fn build_app(
+    storage: Arc<Mutex<Storage>>,
+    core: SharedCore,
+    auth: AdminAuth,
+    config: PublicConfig,
+) -> Router {
+    let config = Arc::new(config);
+    let admin = crate::admin::create_admin_router(AppState::new(core, auth, config.clone()));
     let public = public_router(PublicState {
         storage,
         visits: Arc::new(VisitStore::new()),
-        config: Arc::new(config),
+        config,
     });
     admin.fallback_service(public)
 }

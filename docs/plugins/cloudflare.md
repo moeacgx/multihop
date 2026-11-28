@@ -114,3 +114,7 @@ zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这
 - Origin CA 证书：https://developers.cloudflare.com/api/resources/origin_ca_certificates/methods/create/
 - SSL 模式：https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/edit/ 和 https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/
 - 通用证书包：https://developers.cloudflare.com/api/resources/ssl/subresources/certificate_packs/methods/list/ 和 https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/
+
+## 后台手动接入
+
+后台的 Cloudflare 页可以对选中的根域名手动跑一遍添加流程，不必等定时任务。手动接入用的是核心插件宿主里的同一份 Cloudflare 插件，走上面同样的流程，每条单独判断，只有 DNS 和证书都成功才入池。页面只显示环境变量有没有设置，不显示令牌。

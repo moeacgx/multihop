@@ -1,35 +1,84 @@
 mod auth;
 pub mod handlers;
+mod pages;
+mod plugins;
 mod routes;
 mod templates;
+#[cfg(test)]
+mod tests;
+mod validate;
 
 pub use auth::{AdminAuth, Credentials};
 pub use routes::create_admin_router;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 
-/// Admin error type
+use crate::storage::StorageError;
+
+/// Admin error type. Every message is shown to the operator, so it is Chinese.
 #[derive(Debug)]
 pub enum AdminError {
-    Storage(crate::storage::StorageError),
+    Storage(StorageError),
     Auth(String),
     InvalidInput(String),
+    Conflict(String),
 }
 
-impl From<crate::storage::StorageError> for AdminError {
-    fn from(err: crate::storage::StorageError) -> Self {
+impl From<StorageError> for AdminError {
+    fn from(err: StorageError) -> Self {
         AdminError::Storage(err)
+    }
+}
+
+/// The Chinese message for a storage error. Database details are logged, not shown.
+pub fn storage_error_message(err: &StorageError) -> String {
+    match err {
+        StorageError::DomainNotFound(d) => format!("域名「{}」不存在", d),
+        StorageError::UrlNotFound(_) => "这条短链不存在，可能已被删除".to_string(),
+        StorageError::CategoryNotFound(_) => "这个分类不存在，可能已被删除".to_string(),
+        StorageError::DomainInAnotherPool(d) => {
+            format!(
+                "域名「{}」已经在另一个域名池里，一条根域名只能属于一个池",
+                d
+            )
+        }
+        StorageError::DomainAlreadyExists(d) => format!("域名「{}」已经在这个池里", d),
+        StorageError::Database(e) => {
+            tracing::error!("database error: {}", e);
+            if e.to_string().contains("UNIQUE constraint failed") {
+                "名称已存在，不能重复".to_string()
+            } else {
+                "数据库操作失败，请查看服务日志".to_string()
+            }
+        }
+    }
+}
+
+fn storage_error_status(err: &StorageError) -> StatusCode {
+    match err {
+        StorageError::DomainNotFound(_)
+        | StorageError::UrlNotFound(_)
+        | StorageError::CategoryNotFound(_) => StatusCode::NOT_FOUND,
+        StorageError::DomainInAnotherPool(_) | StorageError::DomainAlreadyExists(_) => {
+            StatusCode::CONFLICT
+        }
+        StorageError::Database(e) if e.to_string().contains("UNIQUE constraint failed") => {
+            StatusCode::CONFLICT
+        }
+        StorageError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
-            AdminError::Storage(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+            AdminError::Storage(err) => (storage_error_status(&err), storage_error_message(&err)),
             AdminError::Auth(msg) => (StatusCode::UNAUTHORIZED, msg),
             AdminError::InvalidInput(msg) => (StatusCode::BAD_REQUEST, msg),
+            AdminError::Conflict(msg) => (StatusCode::CONFLICT, msg),
         };
-        (status, message).into_response()
+        (status, Json(serde_json::json!({ "error": message }))).into_response()
     }
 }

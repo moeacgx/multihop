@@ -1,7 +1,9 @@
+mod admin_ext;
 mod schema;
 mod types;
 
 pub use crate::plugins::DomainColor;
+pub use admin_ext::MonitorCheck;
 pub use types::*;
 
 use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
