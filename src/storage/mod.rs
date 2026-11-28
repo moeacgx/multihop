@@ -189,6 +189,18 @@ impl Storage {
         Ok(())
     }
 
+    /// Update domain pooled state (called when Cloudflare plugin succeeds)
+    pub fn update_domain_pooled(&mut self, root_domain: &str, pooled: bool) -> StorageResult<()> {
+        let rows = self.conn.execute(
+            "UPDATE root_domains SET pooled = ?2 WHERE root_domain = ?1",
+            (root_domain, pooled),
+        )?;
+        if rows == 0 {
+            return Err(StorageError::DomainNotFound(root_domain.to_string()));
+        }
+        Ok(())
+    }
+
     /// Create a URL record
     pub fn create_url(&mut self, url: UrlRecord) -> StorageResult<i64> {
         self.conn.execute(
@@ -414,6 +426,34 @@ impl Storage {
         Ok(())
     }
 
+    /// Save Cloudflare metadata for a root domain
+    pub fn save_cloudflare_metadata(&mut self, metadata: CloudflareMetadata) -> StorageResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO cloudflare_metadata
+             (root_domain, zone_id, at_record_id, wildcard_record_id, cert_configured, ns_switched, cert_path, cert_key_path, status, failed_step, last_error, ns_records)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            (
+                &metadata.root_domain,
+                &metadata.zone_id,
+                &metadata.at_record_id,
+                &metadata.wildcard_record_id,
+                metadata.cert_configured,
+                metadata.ns_switched,
+                &metadata.cert_path,
+                &metadata.cert_key_path,
+                &metadata.status,
+                &metadata.failed_step,
+                &metadata.last_error,
+                if metadata.ns_records.is_empty() {
+                    None
+                } else {
+                    Some(metadata.ns_records.join(","))
+                },
+            ),
+        )?;
+        Ok(())
+    }
+
     /// Get URL by entry host and short code
     pub fn get_url_by_entry_and_code(
         &self,
@@ -430,5 +470,55 @@ impl Storage {
             .map_err(|_| StorageError::UrlNotFound(0))?;
 
         self.get_url(url_id)
+    }
+
+    /// Get Cloudflare metadata for a root domain
+    pub fn get_cloudflare_metadata(
+        &self,
+        root_domain: &str,
+    ) -> StorageResult<Option<CloudflareMetadata>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT root_domain, zone_id, at_record_id, wildcard_record_id, cert_configured, ns_switched, cert_path, cert_key_path, status, failed_step, last_error, ns_records
+                 FROM cloudflare_metadata WHERE root_domain = ?1",
+                [root_domain],
+                |row| {
+                    Ok(CloudflareMetadata {
+                        root_domain: row.get(0)?,
+                        zone_id: row.get(1)?,
+                        at_record_id: row.get(2)?,
+                        wildcard_record_id: row.get(3)?,
+                        cert_configured: row.get(4)?,
+                        ns_switched: row.get(5)?,
+                        cert_path: row.get(6)?,
+                        cert_key_path: row.get(7)?,
+                        status: row.get(8)?,
+                        failed_step: row.get(9)?,
+                        last_error: row.get(10)?,
+                        ns_records: row
+                            .get::<_, Option<String>>(11)?
+                            .map(|s| {
+                                s.split(',')
+                                    .filter(|p| !p.is_empty())
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Delete Cloudflare metadata for a root domain
+    /// Returns whether a row existed
+    pub fn delete_cloudflare_metadata(&mut self, root_domain: &str) -> StorageResult<bool> {
+        let rows = self.conn.execute(
+            "DELETE FROM cloudflare_metadata WHERE root_domain = ?1",
+            [root_domain],
+        )?;
+        Ok(rows > 0)
     }
 }
