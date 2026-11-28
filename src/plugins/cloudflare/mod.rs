@@ -14,7 +14,7 @@ mod tests;
 mod types;
 
 #[allow(unused_imports)]
-pub use config::CloudflareConfig;
+pub use config::{CloudflareConfig, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
 #[allow(unused_imports)]
 pub use plugin::CloudflarePlugin;
 #[allow(unused_imports)]

@@ -1,92 +1,78 @@
-﻿mod admin;
+mod admin;
 mod core;
 mod page;
 mod plugins;
+mod runtime;
+mod server;
 mod storage;
 
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 #[tokio::main]
 async fn main() {
-    // Initialize tracing
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .init();
 
-    tracing::info!("Starting Multihop");
+    tracing::info!("多跳跳转服务启动中");
 
-    // Get storage path from environment or use default
+    // 数据库路径：MULTIHOP_DB_PATH，没设就用当前目录下的 multihop.db
     let storage_path = env::var("MULTIHOP_DB_PATH")
         .ok()
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            let mut path = env::current_dir().expect("Failed to get current directory");
+            let mut path = env::current_dir().expect("无法读取当前目录");
             path.push("multihop.db");
             path
         });
+    tracing::info!("数据库：{}", storage_path.display());
 
-    tracing::info!("Using database: {}", storage_path.display());
+    // 后台和跳转共用一个存储连接，插件定时任务经核心用自己的连接。
+    // 三个连接指向同一个 SQLite 文件，写入互相等待，不会失败。
+    let web_storage = storage::Storage::open(&storage_path).expect("无法打开数据库");
+    let plugin_storage = storage::Storage::open(&storage_path).expect("无法为插件打开数据库");
 
-    // Initialize storage
-    let storage = storage::Storage::open(&storage_path).expect("Failed to initialize storage");
-
-    // Initialize plugin host
-    let plugin_host = plugins::PluginHost::new();
-
-    // Initialize core with file-based storage
-    let _core = core::Core::with_storage(storage, plugin_host);
-
-    tracing::info!("Core initialized with persistent storage");
-
-    // Initialize admin credentials from environment
+    // 管理员账号：ADMIN_USERNAME 默认 admin，ADMIN_PASSWORD 必须设置
     let admin_username = env::var("ADMIN_USERNAME").unwrap_or_else(|_| "admin".to_string());
-    let admin_password = env::var("ADMIN_PASSWORD").expect(
-        "ADMIN_PASSWORD environment variable is required. Set it to configure admin access.",
+    let admin_password =
+        env::var("ADMIN_PASSWORD").expect("必须设置环境变量 ADMIN_PASSWORD，管理后台才能登录");
+    let credentials = admin::Credentials::from_password(admin_username.clone(), &admin_password)
+        .expect("无法对管理员密码做哈希");
+    let auth = admin::AdminAuth::new(Some(credentials));
+    tracing::info!("管理员账号：{}", admin_username);
+
+    // 插件：核心拿着插件宿主，定时任务把结果报给核心。缺密钥的插件不启动，日志里写明。
+    let core = runtime::init_core(plugin_storage).await;
+    let _plugin_tasks = runtime::start_plugins(core);
+
+    // 后台挂在 /admin，其余请求按 Host 进跳转
+    let app = server::build_app(
+        Arc::new(tokio::sync::Mutex::new(web_storage)),
+        auth,
+        server::PublicConfig::from_env(),
     );
 
-    let credentials = admin::Credentials::from_password(admin_username.clone(), &admin_password)
-        .expect("Failed to hash admin password");
-
-    let auth = admin::AdminAuth::new(Some(credentials));
-
-    tracing::info!("Admin user configured: {}", admin_username);
-
-    // Reopen storage for admin interface
-    let admin_storage =
-        storage::Storage::open(&storage_path).expect("Failed to open storage for admin");
-
-    // Create app state
-    let app_state = admin::handlers::AppState {
-        storage: Arc::new(Mutex::new(admin_storage)),
-        auth,
-    };
-
-    // Create router
-    let app = admin::create_admin_router(app_state);
-
-    // Get admin port from environment or use default
-    let admin_port = env::var("ADMIN_PORT")
+    // 监听地址：MULTIHOP_BIND（默认 127.0.0.1）和 MULTIHOP_PORT（兼容旧的 ADMIN_PORT，默认 3000）
+    let bind = env::var("MULTIHOP_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port: u16 = env::var("MULTIHOP_PORT")
+        .or_else(|_| env::var("ADMIN_PORT"))
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
+    let addr: SocketAddr = format!("{}:{}", bind, port)
+        .parse()
+        .expect("MULTIHOP_BIND 不是有效的 IP 地址");
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], admin_port));
-    tracing::info!("Admin interface listening on http://{}", addr);
-
-    // Start server
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("Failed to bind admin server");
+        .expect("无法监听端口");
+    tracing::info!("服务已启动：http://{}（后台在 /admin/login）", addr);
 
-    axum::serve(listener, app)
-        .await
-        .expect("Failed to start admin server");
+    axum::serve(listener, app).await.expect("服务异常退出");
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

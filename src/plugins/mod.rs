@@ -6,6 +6,8 @@ pub use cloudflare::{
     AddStep, CloudflareConfig, CloudflareError, CloudflarePlugin, DeleteOutcome, DnsAndCertStatus,
     DnsRecord, HttpClient, OperationResult, ZoneInfo,
 };
+#[allow(unused_imports)]
+pub use cloudflare::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
 pub use monitor::{DomainColor, MonitorPlugin};
 
 /// Plugin host that manages compiled-in plugins
@@ -23,6 +25,14 @@ impl PluginHost {
         Self {
             monitor: MonitorPlugin::new(),
             cloudflare: CloudflarePlugin::new(),
+        }
+    }
+
+    /// Build a host with specific plugins (tests use a mock monitor vendor and a mock HTTP client)
+    pub fn with_plugins(monitor: MonitorPlugin, cloudflare: CloudflarePlugin) -> Self {
+        Self {
+            monitor,
+            cloudflare,
         }
     }
 

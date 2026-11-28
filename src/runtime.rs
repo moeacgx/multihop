@@ -1,0 +1,323 @@
+//! Plugin runtime: what runs after the server starts.
+//!
+//! - The monitor plugin probes every pooled root domain on a timer and reports colour and
+//!   reason to the core. It never touches the dispatch switch.
+//! - The Cloudflare plugin onboards root domains that are in a pool but not pooled yet, on a
+//!   timer. The add flow is repeatable, so a domain whose NS is not switched yet is simply
+//!   tried again until Cloudflare reports the zone active.
+//!
+//! A plugin whose credentials are missing is not started. The server still starts and the log
+//! says which plugin is off and why.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
+
+use crate::core::Core;
+use crate::plugins::{
+    DnsAndCertStatus, PluginHost, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP,
+};
+use crate::storage::{DomainPool, Storage};
+
+/// The core that the plugin tasks report to. It has its own storage connection.
+pub type SharedCore = Arc<Mutex<Core>>;
+
+pub const ENV_BOCE_API_KEY: &str = "BOCE_API_KEY";
+pub const ENV_MONITOR_INTERVAL: &str = "MULTIHOP_MONITOR_INTERVAL_SECS";
+pub const ENV_CLOUDFLARE_INTERVAL: &str = "MULTIHOP_CLOUDFLARE_SYNC_SECS";
+
+/// Probing is billed per call, so the default is one round per hour
+const DEFAULT_MONITOR_INTERVAL_SECS: u64 = 3600;
+const MIN_MONITOR_INTERVAL_SECS: u64 = 60;
+const DEFAULT_CLOUDFLARE_INTERVAL_SECS: u64 = 600;
+const MIN_CLOUDFLARE_INTERVAL_SECS: u64 = 30;
+
+const POOLS: [DomainPool; 3] = [DomainPool::Entry, DomainPool::Transit, DomainPool::Exit];
+
+/// Whether a plugin can run, and if not, why (in Chinese, for the log)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStatus {
+    Enabled,
+    Disabled(String),
+}
+
+fn is_set(get: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
+    get(name).is_some_and(|v| !v.trim().is_empty())
+}
+
+pub fn monitor_status(get: impl Fn(&str) -> Option<String>) -> PluginStatus {
+    if is_set(&get, ENV_BOCE_API_KEY) {
+        PluginStatus::Enabled
+    } else {
+        PluginStatus::Disabled(format!(
+            "未设置环境变量 {}，域名颜色不会更新（没有上报的域名按正常处理）",
+            ENV_BOCE_API_KEY
+        ))
+    }
+}
+
+pub fn cloudflare_status(get: impl Fn(&str) -> Option<String>) -> PluginStatus {
+    let missing: Vec<&str> = [ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP, ENV_CERT_DIR]
+        .into_iter()
+        .filter(|name| !is_set(&get, name))
+        .collect();
+    if !missing.is_empty() {
+        return PluginStatus::Disabled(format!(
+            "缺少环境变量 {}，新添加的根域名不会入池，也就不会被抽到",
+            missing.join("、")
+        ));
+    }
+    match crate::plugins::CloudflareConfig::from_lookup(get) {
+        Ok(_) => PluginStatus::Enabled,
+        Err(e) => PluginStatus::Disabled(format!("配置无效：{}", e)),
+    }
+}
+
+/// Build the core with the real plugins. The plugins use blocking HTTP clients, which must not
+/// be created (or dropped) on an async worker thread, so this runs on a blocking thread.
+pub async fn init_core(storage: Storage) -> SharedCore {
+    tokio::task::spawn_blocking(move || {
+        Arc::new(Mutex::new(Core::with_storage(storage, PluginHost::new())))
+    })
+    .await
+    .expect("无法初始化插件")
+}
+
+fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
+    core.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What one monitoring round did
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorSummary {
+    pub reported: usize,
+    pub failed: usize,
+}
+
+/// Probe every pooled root domain in the three pools once and report colour and reason to the
+/// core. Domains that are not pooled have no DNS yet, so probing them would cost money and only
+/// produce a misleading red. A failed probe keeps the previous colour.
+///
+/// The core is locked per domain, not for the whole round, so other work can run in between.
+pub fn monitor_pass(core: &Mutex<Core>) -> MonitorSummary {
+    let domains: Vec<String> = {
+        let core = lock(core);
+        POOLS
+            .iter()
+            .flat_map(|pool| {
+                core.storage()
+                    .list_domains_by_pool(*pool)
+                    .unwrap_or_default()
+            })
+            .filter(|record| record.pooled)
+            .map(|record| record.root_domain)
+            .collect()
+    };
+
+    let mut summary = MonitorSummary::default();
+    for domain in domains {
+        let mut guard = lock(core);
+        match guard.plugin_host().monitor().check_domain(&domain) {
+            Ok((color, reason)) => {
+                match guard.handle_domain_status_report(domain.clone(), color, reason.clone()) {
+                    Ok(()) => {
+                        tracing::info!("拨测：{} 颜色 {}，{}", domain, color, reason);
+                        summary.reported += 1;
+                    }
+                    Err(e) => {
+                        tracing::warn!("拨测：{} 的结果没有保存：{}", domain, e);
+                        summary.failed += 1;
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("拨测：{} 探测失败，保持上一次的颜色：{}", domain, e);
+                summary.failed += 1;
+            }
+        }
+    }
+    summary
+}
+
+/// What one Cloudflare round did
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CloudflareSummary {
+    pub pooled: usize,
+    pub waiting_for_ns: usize,
+    pub failed: usize,
+}
+
+fn status_zh(status: DnsAndCertStatus) -> &'static str {
+    match status {
+        DnsAndCertStatus::Success => "成功",
+        DnsAndCertStatus::DnsFailed => "DNS 步骤失败",
+        DnsAndCertStatus::CertFailed => "证书步骤失败",
+        DnsAndCertStatus::NsNotSwitched => "NS 还没切换",
+        DnsAndCertStatus::ConfigError => "配置有误",
+    }
+}
+
+/// Run the Cloudflare add flow for every root domain that is in a pool but not pooled yet.
+/// Domains whose last delete failed are left alone: they left the pool on purpose and only wait
+/// for a delete retry.
+pub fn cloudflare_pass(core: &Mutex<Core>) -> CloudflareSummary {
+    let pending: Vec<String> = {
+        let core = lock(core);
+        let storage = core.storage();
+        POOLS
+            .iter()
+            .flat_map(|pool| storage.list_domains_by_pool(*pool).unwrap_or_default())
+            .filter(|record| !record.pooled)
+            .filter(|record| {
+                !matches!(
+                    storage.get_cloudflare_metadata(&record.root_domain),
+                    Ok(Some(meta)) if meta.status == "delete_failed"
+                )
+            })
+            .map(|record| record.root_domain)
+            .collect()
+    };
+
+    let mut summary = CloudflareSummary::default();
+    for domain in pending {
+        let outcome = lock(core).add_cloudflare_domain(&domain);
+        if outcome.pooled {
+            tracing::info!("Cloudflare：{} 已完成 DNS 和证书，入池", domain);
+            summary.pooled += 1;
+        } else if outcome.status == DnsAndCertStatus::NsNotSwitched {
+            let ns = outcome.ns_records.unwrap_or_default().join("、");
+            tracing::info!(
+                "Cloudflare：{} 的 NS 还没切到 Cloudflare，请在注册商把 NS 改成 {}，切好后会自动继续",
+                domain,
+                ns
+            );
+            summary.waiting_for_ns += 1;
+        } else {
+            tracing::warn!(
+                "Cloudflare：{} 没有入池（{}，停在 {}）：{}",
+                domain,
+                status_zh(outcome.status),
+                outcome
+                    .failed_step
+                    .map(|s| s.label().to_string())
+                    .unwrap_or_else(|| "无".to_string()),
+                outcome.reason.unwrap_or_default()
+            );
+            summary.failed += 1;
+        }
+    }
+    summary
+}
+
+fn interval_from_env(name: &str, default: u64, min: u64) -> Duration {
+    let secs = match std::env::var(name) {
+        Ok(v) if !v.trim().is_empty() => match v.trim().parse::<u64>() {
+            Ok(n) if n >= min => n,
+            _ => {
+                tracing::warn!(
+                    "{} 的值 {:?} 无效（要大于等于 {} 的整数秒），已改用默认值 {} 秒",
+                    name,
+                    v,
+                    min,
+                    default
+                );
+                default
+            }
+        },
+        _ => default,
+    };
+    Duration::from_secs(secs)
+}
+
+/// Run `pass` on a blocking thread every `interval`, starting at once. The plugins use blocking
+/// HTTP clients, so they must stay off the async worker threads.
+fn spawn_periodic<T, F>(
+    name: &'static str,
+    interval: Duration,
+    core: SharedCore,
+    pass: F,
+) -> JoinHandle<()>
+where
+    T: Send + 'static,
+    F: Fn(&Mutex<Core>) -> T + Send + Sync + Clone + 'static,
+{
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let core = core.clone();
+            let pass = pass.clone();
+            if let Err(e) = tokio::task::spawn_blocking(move || pass(&core)).await {
+                tracing::error!("{} 的定时任务异常退出：{}", name, e);
+            }
+        }
+    })
+}
+
+/// Start the plugin timers. Returns the handles of the tasks that were started; a plugin that
+/// is not configured is reported in the log and not started.
+pub fn start_plugins(core: SharedCore) -> Vec<JoinHandle<()>> {
+    let env = |name: &str| std::env::var(name).ok();
+    let mut handles = Vec::new();
+
+    match monitor_status(env) {
+        PluginStatus::Enabled => {
+            let interval = interval_from_env(
+                ENV_MONITOR_INTERVAL,
+                DEFAULT_MONITOR_INTERVAL_SECS,
+                MIN_MONITOR_INTERVAL_SECS,
+            );
+            tracing::info!(
+                "拨测监测插件已启用，每 {} 秒探测一轮已入池的根域名",
+                interval.as_secs()
+            );
+            handles.push(spawn_periodic(
+                "拨测监测",
+                interval,
+                core.clone(),
+                |c| {
+                    let summary = monitor_pass(c);
+                    tracing::info!(
+                        "拨测一轮完成：上报 {} 个，失败 {} 个",
+                        summary.reported,
+                        summary.failed
+                    );
+                },
+            ));
+        }
+        PluginStatus::Disabled(reason) => tracing::warn!("拨测监测插件未启用：{}", reason),
+    }
+
+    match cloudflare_status(env) {
+        PluginStatus::Enabled => {
+            let interval = interval_from_env(
+                ENV_CLOUDFLARE_INTERVAL,
+                DEFAULT_CLOUDFLARE_INTERVAL_SECS,
+                MIN_CLOUDFLARE_INTERVAL_SECS,
+            );
+            tracing::info!(
+                "Cloudflare 插件已启用，每 {} 秒处理一次还没入池的根域名",
+                interval.as_secs()
+            );
+            handles.push(spawn_periodic("Cloudflare", interval, core, |c| {
+                let summary = cloudflare_pass(c);
+                if summary != CloudflareSummary::default() {
+                    tracing::info!(
+                        "Cloudflare 一轮完成：入池 {} 个，等待切换 NS {} 个，失败 {} 个",
+                        summary.pooled,
+                        summary.waiting_for_ns,
+                        summary.failed
+                    );
+                }
+            }));
+        }
+        PluginStatus::Disabled(reason) => tracing::warn!("Cloudflare 插件未启用：{}", reason),
+    }
+
+    handles
+}
+
+#[cfg(test)]
+mod tests;

@@ -54,11 +54,28 @@ impl PageLayer {
     /// # Arguments
     /// * `results` - Jump results from JumpEngine
     /// * `exit_mode` - Exit mode for this URL (DirectJump or Nested)
+    /// * `hop_url` - Builds the URL of a later hop from its position among the `Continue`
+    ///   results (0 = first hop) and its hostname. The HTTP layer decides what that URL
+    ///   looks like.
     ///
     /// # Returns
     /// Vector of page actions to be executed sequentially
-    pub fn plan_actions(&self, results: &[JumpResult], exit_mode: ExitMode) -> Vec<PageAction> {
+    pub fn plan_actions(
+        &self,
+        results: &[JumpResult],
+        exit_mode: ExitMode,
+        hop_url: &dyn Fn(usize, &str) -> String,
+    ) -> Vec<PageAction> {
         let mut actions = Vec::new();
+        // position of each result among the Continue results
+        let mut hop_index = Vec::with_capacity(results.len());
+        let mut hops = 0usize;
+        for result in results {
+            hop_index.push(hops);
+            if matches!(result, JumpResult::Continue { .. }) {
+                hops += 1;
+            }
+        }
 
         for (i, result) in results.iter().enumerate() {
             match result {
@@ -70,7 +87,12 @@ impl PageLayer {
                     LayerType::Transit => {
                         if *show_page {
                             // Show transit page for 0.5 seconds
-                            let next_url = self.build_next_url(results, i + 1);
+                            let next_url = Self::next_url(
+                                results,
+                                i + 1,
+                                hop_index.get(i + 1).copied().unwrap_or(0),
+                                hop_url,
+                            );
                             actions.push(PageAction::ShowTransit {
                                 hostname: hostname.clone(),
                                 next_url,
@@ -78,7 +100,12 @@ impl PageLayer {
                             });
                         } else {
                             // Redirect immediately
-                            let next_url = self.build_next_url(results, i + 1);
+                            let next_url = Self::next_url(
+                                results,
+                                i + 1,
+                                hop_index.get(i + 1).copied().unwrap_or(0),
+                                hop_url,
+                            );
                             actions.push(PageAction::Redirect { next_url });
                         }
                     }
@@ -139,18 +166,18 @@ impl PageLayer {
         actions
     }
 
-    /// Build URL for next layer in the chain
-    fn build_next_url(&self, results: &[JumpResult], next_index: usize) -> String {
-        if let Some(next) = results.get(next_index) {
-            match next {
-                JumpResult::Continue { hostname, .. } => {
-                    format!("https://{}/continue", hostname)
-                }
-                JumpResult::OpenTarget { target_url } => target_url.clone(),
-            }
-        } else {
-            // Should not happen in valid flow
-            "https://target.com".to_string()
+    /// URL the browser goes to after the result at `index - 1`: the next hop, or the target
+    fn next_url(
+        results: &[JumpResult],
+        index: usize,
+        hop: usize,
+        hop_url: &dyn Fn(usize, &str) -> String,
+    ) -> String {
+        match results.get(index) {
+            Some(JumpResult::Continue { hostname, .. }) => hop_url(hop, hostname),
+            Some(JumpResult::OpenTarget { target_url }) => target_url.clone(),
+            // the engine always ends the chain with OpenTarget
+            None => String::new(),
         }
     }
 }
@@ -166,6 +193,10 @@ mod tests {
     use super::*;
     use crate::core::{JumpResult, LayerType};
     use crate::storage::ExitMode;
+
+    fn test_hop_url(index: usize, hostname: &str) -> String {
+        format!("https://{}/hop/{}", hostname, index)
+    }
 
     #[test]
     fn test_transit_page_follow_global_on() {
@@ -186,7 +217,7 @@ mod tests {
             },
         ];
 
-        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump);
+        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump, &test_hop_url);
 
         assert_eq!(actions.len(), 2);
         assert!(matches!(
@@ -226,7 +257,7 @@ mod tests {
             },
         ];
 
-        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump);
+        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump, &test_hop_url);
 
         assert_eq!(actions.len(), 2);
         assert!(matches!(&actions[0], PageAction::Redirect { .. }));
@@ -253,7 +284,7 @@ mod tests {
             },
         ];
 
-        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump);
+        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump, &test_hop_url);
 
         assert_eq!(actions.len(), 1);
         assert!(matches!(
@@ -276,7 +307,7 @@ mod tests {
             },
         ];
 
-        let actions = page_layer.plan_actions(&results, ExitMode::Nested);
+        let actions = page_layer.plan_actions(&results, ExitMode::Nested, &test_hop_url);
 
         assert_eq!(actions.len(), 1);
         assert!(matches!(
@@ -303,7 +334,7 @@ mod tests {
             },
         ];
 
-        let actions = page_layer.plan_actions(&results, ExitMode::Nested);
+        let actions = page_layer.plan_actions(&results, ExitMode::Nested, &test_hop_url);
 
         assert_eq!(actions.len(), 1);
         assert!(matches!(
@@ -322,12 +353,72 @@ mod tests {
             target_url: "https://target.com".to_string(),
         }];
 
-        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump);
+        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump, &test_hop_url);
 
         assert_eq!(actions.len(), 1);
         assert!(matches!(
             &actions[0],
             PageAction::Redirect { next_url } if next_url == "https://target.com"
+        ));
+    }
+
+    #[test]
+    fn test_next_urls_point_at_following_hops() {
+        let page_layer = PageLayer::new();
+        let results = vec![
+            JumpResult::Continue {
+                hostname: "a.transit1.com".to_string(),
+                show_page: true,
+                layer_type: LayerType::Transit,
+            },
+            JumpResult::Continue {
+                hostname: "b.transit2.com".to_string(),
+                show_page: false,
+                layer_type: LayerType::Transit,
+            },
+            JumpResult::Continue {
+                hostname: "c.exit1.com".to_string(),
+                show_page: true,
+                layer_type: LayerType::Exit,
+            },
+            JumpResult::OpenTarget {
+                target_url: "https://target.com".to_string(),
+            },
+        ];
+
+        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump, &test_hop_url);
+
+        assert_eq!(actions.len(), 3);
+        assert!(matches!(
+            &actions[0],
+            PageAction::ShowTransit { next_url, .. } if next_url == "https://b.transit2.com/hop/1"
+        ));
+        assert!(matches!(
+            &actions[1],
+            PageAction::Redirect { next_url } if next_url == "https://c.exit1.com/hop/2"
+        ));
+    }
+
+    #[test]
+    fn test_last_transit_goes_straight_to_target_when_exit_skipped() {
+        let page_layer = PageLayer::new();
+        let results = vec![
+            JumpResult::Continue {
+                hostname: "a.transit1.com".to_string(),
+                show_page: true,
+                layer_type: LayerType::Transit,
+            },
+            JumpResult::OpenTarget {
+                target_url: "https://target.com".to_string(),
+            },
+        ];
+
+        let actions = page_layer.plan_actions(&results, ExitMode::DirectJump, &test_hop_url);
+
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(
+            &actions[0],
+            PageAction::ShowTransit { next_url, .. } if next_url == "https://target.com"
         ));
     }
 }

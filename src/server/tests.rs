@@ -1,0 +1,612 @@
+//! Integration tests: the whole application (admin + jump flow) is driven through HTTP with
+//! Host headers, the way a browser walks it: entry -> transit layers -> exit -> target.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+
+use super::*;
+use crate::admin::Credentials;
+use crate::plugins::DomainColor;
+use crate::storage::{RootDomainRecord, SwitchesRecord};
+
+const TARGET: &str = "https://target.example/page";
+const ENTRY_HOST: &str = "go.entry1.com";
+
+struct Resp {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+}
+
+impl Resp {
+    fn location(&self) -> &str {
+        self.headers
+            .get(header::LOCATION)
+            .expect("缺少 Location")
+            .to_str()
+            .unwrap()
+    }
+}
+
+struct App {
+    router: Router,
+    storage: Arc<Mutex<Storage>>,
+}
+
+fn domain(name: &str, pool: DomainPool, prefix: Option<&str>, pooled: bool) -> RootDomainRecord {
+    RootDomainRecord {
+        root_domain: name.to_string(),
+        pool,
+        prefix: prefix.map(str::to_string),
+        note: None,
+        color: None,
+        reason: None,
+        pooled,
+    }
+}
+
+/// One entry domain, `transit` transit domains and `exit` exit domains, all pooled
+fn app_with_pools(transit: &[&str], exit: &[&str]) -> App {
+    let mut storage = Storage::in_memory().unwrap();
+    storage
+        .add_domain(domain("entry1.com", DomainPool::Entry, Some("go"), true))
+        .unwrap();
+    for name in transit {
+        storage
+            .add_domain(domain(name, DomainPool::Transit, None, true))
+            .unwrap();
+    }
+    for name in exit {
+        storage
+            .add_domain(domain(name, DomainPool::Exit, None, true))
+            .unwrap();
+    }
+    let storage = Arc::new(Mutex::new(storage));
+    let auth = AdminAuth::new(Some(
+        Credentials::from_password("admin".to_string(), "test-password").unwrap(),
+    ));
+    App {
+        router: build_app(storage.clone(), auth, PublicConfig::default()),
+        storage,
+    }
+}
+
+fn standard_app() -> App {
+    app_with_pools(&["transit1.com", "transit2.com"], &["exit1.com"])
+}
+
+async fn send(app: &App, method: Method, host: &str, path: &str) -> Resp {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, host)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    Resp {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).to_string(),
+    }
+}
+
+async fn get(app: &App, host: &str, path: &str) -> Resp {
+    send(app, Method::GET, host, path).await
+}
+
+/// Follow a `Location` of this server by hand: the browser would connect to the host in the URL
+async fn follow(app: &App, location: &str) -> Resp {
+    let (host, path) = split_location(location);
+    get(app, &host, &path).await
+}
+
+fn split_location(location: &str) -> (String, String) {
+    let rest = location.strip_prefix("https://").expect("不是 https 地址");
+    let (host, path) = rest.split_once('/').expect("缺少路径");
+    (host.to_string(), format!("/{}", path))
+}
+
+/// Create a URL through the admin API (login first) and return its short code
+async fn create_url_via_admin(app: &App, body: serde_json::Value) -> String {
+    let login = Request::builder()
+        .method(Method::POST)
+        .uri("/admin/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("username=admin&password=test-password"))
+        .unwrap();
+    let response = app.router.clone().oneshot(login).await.unwrap();
+    assert!(response.status().is_redirection(), "登录应跳转");
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("登录没有返回会话 cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let create = Request::builder()
+        .method(Method::POST)
+        .uri("/admin/api/urls")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.router.clone().oneshot(create).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = created["id"].as_i64().unwrap();
+
+    let codes = app.storage.lock().await.list_short_codes(id).unwrap();
+    assert_eq!(codes.len(), 1, "建网址时应当发一个短码");
+    assert_eq!(codes[0].0, ENTRY_HOST);
+    codes[0].1.clone()
+}
+
+fn url_body(overrides: serde_json::Value) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "name": "测试网址",
+        "link": TARGET,
+        "entry_domain": ENTRY_HOST,
+        "transit_layers": 2,
+        "exit_mode": "direct",
+        "transit_page_override": "follow",
+        "exit_page_override": "follow",
+    });
+    for (key, value) in overrides.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+
+async fn set_switches(app: &App, dispatch: bool, transit_page: bool, exit_page: bool) {
+    app.storage
+        .lock()
+        .await
+        .update_switches(SwitchesRecord {
+            dispatch,
+            transit_page,
+            exit_page,
+        })
+        .unwrap();
+}
+
+fn root_of(host: &str) -> String {
+    host.split_once('.').unwrap().1.to_string()
+}
+
+// ---------------------------------------------------------------------------
+// The full chain, both page switch positions
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn full_chain_with_pages_on() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+
+    // 入口：302 到第一层中转
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    assert_eq!(entry.status, StatusCode::FOUND);
+    let (hop0_host, hop0_path) = split_location(entry.location());
+    assert!(root_of(&hop0_host).starts_with("transit"), "{}", hop0_host);
+    assert!(hop0_path.starts_with("/_hop/"));
+    assert_eq!(entry.headers[header::CACHE_CONTROL], "no-store");
+
+    // 第一层：0.5 秒页面，之后到第二层
+    let hop0 = follow(&app, entry.location()).await;
+    assert_eq!(hop0.status, StatusCode::OK);
+    assert!(hop0.body.contains("正在转接"));
+    assert!(hop0.body.contains("},500);"));
+    let next = hop0.body.split("location.replace(\"").nth(1).unwrap();
+    let hop1_url = next.split('"').next().unwrap().replace("\\u0026", "&");
+
+    // 第二层：另一个中转根域名（够用时不重复）
+    let (hop1_host, _) = split_location(&hop1_url);
+    assert!(root_of(&hop1_host).starts_with("transit"));
+    assert_ne!(root_of(&hop0_host), root_of(&hop1_host));
+    let hop1 = follow(&app, &hop1_url).await;
+    assert_eq!(hop1.status, StatusCode::OK);
+    assert!(hop1.body.contains("正在转接"));
+    let next = hop1.body.split("location.replace(\"").nth(1).unwrap();
+    let exit_url = next.split('"').next().unwrap().to_string();
+
+    // 出口：0.5 秒页面，之后到目标链接
+    let (exit_host, _) = split_location(&exit_url);
+    assert_eq!(root_of(&exit_host), "exit1.com");
+    let exit = follow(&app, &exit_url).await;
+    assert_eq!(exit.status, StatusCode::OK);
+    assert!(exit.body.contains("即将到达"));
+    assert!(exit.body.contains("},500);"));
+    assert!(exit
+        .body
+        .contains(&format!("location.replace(\"{}\")", TARGET)));
+}
+
+#[tokio::test]
+async fn full_chain_with_pages_off() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    set_switches(&app, false, false, false).await;
+
+    let entry = get(&app, &format!("{}:3102", ENTRY_HOST), &format!("/{}", code)).await;
+    assert_eq!(entry.status, StatusCode::FOUND);
+
+    // 两层中转和出口都立即 302，最后一跳是目标链接
+    let hop0 = follow(&app, entry.location()).await;
+    assert_eq!(hop0.status, StatusCode::FOUND);
+    let hop1 = follow(&app, hop0.location()).await;
+    assert_eq!(hop1.status, StatusCode::FOUND);
+    let (exit_host, _) = split_location(hop1.location());
+    assert_eq!(root_of(&exit_host), "exit1.com");
+    let exit = follow(&app, hop1.location()).await;
+    assert_eq!(exit.status, StatusCode::FOUND);
+    assert_eq!(exit.location(), TARGET);
+}
+
+#[tokio::test]
+async fn url_overrides_beat_the_global_switches() {
+    let app = standard_app();
+    // 全局：中转页面关、出口页面开。网址：中转强制开、出口强制关
+    set_switches(&app, false, false, true).await;
+    let code = create_url_via_admin(
+        &app,
+        url_body(serde_json::json!({
+            "transit_page_override": "on",
+            "exit_page_override": "off",
+        })),
+    )
+    .await;
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let hop0 = follow(&app, entry.location()).await;
+    assert_eq!(hop0.status, StatusCode::OK, "中转强制开，应当停 0.5 秒");
+    let next = hop0.body.split("location.replace(\"").nth(1).unwrap();
+    let hop1 = follow(&app, next.split('"').next().unwrap()).await;
+    assert_eq!(hop1.status, StatusCode::OK);
+    let next = hop1.body.split("location.replace(\"").nth(1).unwrap();
+    let exit = follow(&app, next.split('"').next().unwrap()).await;
+    assert_eq!(exit.status, StatusCode::FOUND, "出口强制关，应当立即跳");
+    assert_eq!(exit.location(), TARGET);
+}
+
+#[tokio::test]
+async fn the_two_page_switches_are_independent() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    // 中转页面开、出口页面关
+    set_switches(&app, false, true, false).await;
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let hop0 = follow(&app, entry.location()).await;
+    assert_eq!(hop0.status, StatusCode::OK);
+    let next = hop0.body.split("location.replace(\"").nth(1).unwrap();
+    let hop1 = follow(&app, next.split('"').next().unwrap()).await;
+    let next = hop1.body.split("location.replace(\"").nth(1).unwrap();
+    let exit = follow(&app, next.split('"').next().unwrap()).await;
+    assert_eq!(exit.status, StatusCode::FOUND);
+    assert_eq!(exit.location(), TARGET);
+}
+
+// ---------------------------------------------------------------------------
+// Nested exit
+// ---------------------------------------------------------------------------
+
+async fn walk_to_exit(app: &App, code: &str) -> Resp {
+    let mut current = get(app, ENTRY_HOST, &format!("/{}", code)).await;
+    for _ in 0..6 {
+        let (host, path) = if current.status == StatusCode::FOUND {
+            split_location(current.location())
+        } else {
+            let next = current.body.split("location.replace(\"").nth(1);
+            match next {
+                Some(rest) => split_location(rest.split('"').next().unwrap()),
+                None => return current,
+            }
+        };
+        let reply = get(app, &host, &path).await;
+        if host.ends_with("exit1.com") {
+            return reply;
+        }
+        current = reply;
+    }
+    panic!("没有走到出口");
+}
+
+#[tokio::test]
+async fn nested_exit_with_page_stays_then_nests_on_the_same_host() {
+    let app = standard_app();
+    let code =
+        create_url_via_admin(&app, url_body(serde_json::json!({"exit_mode": "nested"}))).await;
+
+    let exit = walk_to_exit(&app, &code).await;
+    assert_eq!(exit.status, StatusCode::OK);
+    assert!(exit.body.contains("即将到达"));
+    assert!(exit.body.contains("},500);"));
+    assert!(exit.body.contains(&format!("f.src=\"{}\"", TARGET)));
+    // 嵌套在这个页面里，不是跳走
+    assert!(!exit.body.contains("location.replace"));
+}
+
+#[tokio::test]
+async fn nested_exit_without_page_nests_at_once() {
+    let app = standard_app();
+    let code = create_url_via_admin(
+        &app,
+        url_body(serde_json::json!({"exit_mode": "nested", "exit_page_override": "off"})),
+    )
+    .await;
+
+    let exit = walk_to_exit(&app, &code).await;
+    assert_eq!(exit.status, StatusCode::OK);
+    assert!(exit.body.contains(&format!("<iframe src=\"{}\"", TARGET)));
+    assert!(!exit.body.contains("setTimeout"));
+}
+
+// ---------------------------------------------------------------------------
+// Skipping layers
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn zero_transit_domains_skips_the_layers_and_goes_to_the_exit() {
+    let app = app_with_pools(&[], &["exit1.com"]);
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    set_switches(&app, false, true, false).await;
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    assert_eq!(entry.status, StatusCode::FOUND);
+    let (host, _) = split_location(entry.location());
+    assert_eq!(root_of(&host), "exit1.com");
+    let exit = follow(&app, entry.location()).await;
+    assert_eq!(exit.status, StatusCode::FOUND);
+    assert_eq!(exit.location(), TARGET);
+}
+
+#[tokio::test]
+async fn no_schedulable_exit_opens_the_target_directly() {
+    let app = app_with_pools(&["transit1.com"], &[]);
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({"transit_layers": 1}))).await;
+    set_switches(&app, false, true, true).await;
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let hop0 = follow(&app, entry.location()).await;
+    assert_eq!(hop0.status, StatusCode::OK);
+    // 出口抽空：中转页之后直接是目标链接
+    assert!(hop0
+        .body
+        .contains(&format!("location.replace(\"{}\")", TARGET)));
+}
+
+#[tokio::test]
+async fn empty_pools_send_the_visitor_straight_to_the_target() {
+    let app = app_with_pools(&[], &[]);
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    assert_eq!(entry.status, StatusCode::FOUND);
+    assert_eq!(entry.location(), TARGET);
+}
+
+#[tokio::test]
+async fn zero_transit_layers_goes_entry_to_exit() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({"transit_layers": 0}))).await;
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let (host, _) = split_location(entry.location());
+    assert_eq!(root_of(&host), "exit1.com");
+}
+
+#[tokio::test]
+async fn dispatch_switch_decides_whether_red_domains_are_drawn() {
+    let app = app_with_pools(&["transit1.com"], &["exit1.com"]);
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({"transit_layers": 1}))).await;
+    {
+        let mut storage = app.storage.lock().await;
+        storage
+            .update_domain_status("transit1.com", DomainColor::Red, "立即处理".to_string())
+            .unwrap();
+    }
+
+    // 不调度：红色退出抽取，这一层跳过，直接到出口
+    set_switches(&app, false, true, true).await;
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let (host, _) = split_location(entry.location());
+    assert_eq!(root_of(&host), "exit1.com");
+
+    // 允许参与调度：红色继续可抽
+    set_switches(&app, true, true, true).await;
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let (host, _) = split_location(entry.location());
+    assert_eq!(root_of(&host), "transit1.com");
+}
+
+#[tokio::test]
+async fn every_visit_draws_a_new_chain_and_keeps_the_entry_host() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+
+    let first = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let second = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    // 每次访问有自己的令牌
+    assert_ne!(first.location(), second.location());
+    // 入口地址不变，两次都能进
+    assert_eq!(first.status, StatusCode::FOUND);
+    assert_eq!(second.status, StatusCode::FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// What is not a visit
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn unknown_short_code_gets_a_chinese_404() {
+    let app = standard_app();
+    let reply = get(&app, ENTRY_HOST, "/nosuchcode").await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert!(reply.body.contains("链接不存在"));
+    assert!(reply.headers[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .contains("text/html"));
+}
+
+#[tokio::test]
+async fn host_outside_the_pools_gets_a_chinese_404() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+
+    for host in ["unknown.example.org", "evil.entry1.com", "entry1.com"] {
+        let reply = get(&app, host, &format!("/{}", code)).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", host);
+        assert!(reply.body.contains("域名未接入"), "{}", host);
+    }
+}
+
+#[tokio::test]
+async fn entry_domain_that_is_not_pooled_yet_is_not_served() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    app.storage
+        .lock()
+        .await
+        .update_domain_pooled("entry1.com", false)
+        .unwrap();
+
+    let reply = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert!(reply.body.contains("域名未接入"));
+}
+
+#[tokio::test]
+async fn other_paths_get_a_chinese_404() {
+    let app = standard_app();
+    for path in ["/", "/a/b", "/favicon.ico/x"] {
+        let reply = get(&app, ENTRY_HOST, path).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", path);
+        assert!(!reply.body.is_empty(), "{}", path);
+        assert!(reply.body.contains("页面不存在"), "{}", path);
+    }
+    // 中转域名直接访问也不是空白
+    let reply = get(&app, "abc.transit1.com", "/").await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert!(reply.body.contains("域名未接入"));
+}
+
+#[tokio::test]
+async fn hop_only_answers_on_its_own_host_and_while_valid() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    let (host, path) = split_location(entry.location());
+
+    // 换一个主机名，令牌不能用
+    let other = get(&app, "abc.exit1.com", &path).await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+    assert!(other.body.contains("域名未接入"));
+
+    // 令牌不存在或位置越界
+    let token = path.split('/').nth(2).unwrap().to_string();
+    let missing = get(&app, &host, "/_hop/doesnotexist/0").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.body.contains("访问已过期"));
+    let beyond = get(&app, &host, &format!("/_hop/{}/9", token)).await;
+    assert_eq!(beyond.status, StatusCode::NOT_FOUND);
+    let not_a_number = get(&app, &host, &format!("/_hop/{}/x", token)).await;
+    assert_eq!(not_a_number.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn only_get_and_head_are_served() {
+    let app = standard_app();
+    let reply = send(&app, Method::POST, ENTRY_HOST, "/abc").await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(reply.body.contains("不支持的请求方式"));
+
+    let head = send(&app, Method::HEAD, ENTRY_HOST, "/abc").await;
+    assert_eq!(head.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn target_that_is_not_a_web_link_is_refused() {
+    let app = standard_app();
+    let code = create_url_via_admin(
+        &app,
+        url_body(serde_json::json!({"link": "javascript:alert(1)"})),
+    )
+    .await;
+
+    let reply = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(reply.body.contains("目标链接无效"));
+}
+
+#[tokio::test]
+async fn admin_stays_reachable_on_any_host() {
+    let app = standard_app();
+    for host in [ENTRY_HOST, "abc.transit1.com", "localhost:3102"] {
+        let reply = get(&app, host, "/admin/login").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", host);
+    }
+    // 没登录不能改
+    let reply = get(&app, ENTRY_HOST, "/admin/api/urls").await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn short_code_survives_deleting_the_transit_pool() {
+    // 删除域名只删池里的记录，已经发出的短链仍然可用
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    app.storage
+        .lock()
+        .await
+        .delete_domains(&["transit1.com".to_string(), "transit2.com".to_string()])
+        .unwrap();
+
+    let entry = get(&app, ENTRY_HOST, &format!("/{}", code)).await;
+    assert_eq!(entry.status, StatusCode::FOUND);
+    let (host, _) = split_location(entry.location());
+    assert_eq!(root_of(&host), "exit1.com");
+}
+
+#[test]
+fn hop_urls_use_the_configured_scheme_and_port() {
+    let config = PublicConfig {
+        scheme: "http".to_string(),
+        port: Some(3102),
+    };
+    assert_eq!(
+        config.hop_url("a.transit1.com", "tok", 2),
+        "http://a.transit1.com:3102/_hop/tok/2"
+    );
+    assert_eq!(
+        PublicConfig::default().hop_url("a.transit1.com", "tok", 0),
+        "https://a.transit1.com/_hop/tok/0"
+    );
+}
+
+#[test]
+fn request_host_drops_port_case_and_trailing_dot() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "Go.Entry1.com.:3102".parse().unwrap());
+    assert_eq!(
+        request_host(&headers, &"/x".parse().unwrap()).as_deref(),
+        Some("go.entry1.com")
+    );
+    assert_eq!(
+        request_host(&HeaderMap::new(), &"/x".parse().unwrap()),
+        None
+    );
+}
