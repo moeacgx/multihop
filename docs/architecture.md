@@ -106,8 +106,8 @@ DNS 上的记录和证书由 Cloudflare 插件写入。自定义前缀和随机�
 
 管理后台和主程序在同一个 Rust 进程里，挂在 `/admin` 路径下，用 axum 提供服务端渲染的页面和 JSON 接口。
 
-账号名从环境变量 `ADMIN_USERNAME` 读，没设时用 `admin`。密码从环境变量 `ADMIN_PASSWORD` 读，没设时服务不启动。密码只存 argon2 哈希，仓库里不写死默认密码。
+账号名从环境变量 `ADMIN_USERNAME` 读,没设时用 `admin`。密码从环境变量 `ADMIN_PASSWORD` 读,没设时服务不启动。密码只存 argon2 哈希,仓库里不写死默认密码。
 
-登录后的会话用 cookie 维持，标记 HttpOnly 和 SameSite=Lax，一小时不活动过期。没登录时，除登录页外的管理路径一律拒绝。登录失败有基本限速：十五分钟内失败五次，封禁五分钟。
+登录后的会话用 cookie 维持,标记 HttpOnly 和 SameSite=Lax,一小时不活动过期。Cookie 的 Secure 标记从环境变量 `ADMIN_COOKIE_SECURE` 读取,默认为 `true`,本地调试时可设为 `false`。没登录时,除登录页外的管理路径一律拒绝。登录失败有基本限速:十五分钟内失败五次,封禁五分钟。
 
 改动走独立的 JSON 接口，和只读的页面分开。新添加的根域名先是没入池，保存域名时不调用 Cloudflare，也不跑跳转引擎。删除域名只删池里的记录。

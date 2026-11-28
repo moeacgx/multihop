@@ -324,6 +324,105 @@ pub async fn delete_url(
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateUrlRequest {
+    pub name: String,
+    pub link: String,
+    pub note: Option<String>,
+    pub entry_domain: String,
+    pub transit_layers: Option<i32>,
+    pub exit_mode: Option<String>,
+    pub transit_page_override: Option<String>,
+    pub exit_page_override: Option<String>,
+}
+
+pub async fn update_url(
+    State(state): State<AppState>,
+    session: Session,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<UpdateUrlRequest>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
+    let exit_mode = req
+        .exit_mode
+        .as_deref()
+        .unwrap_or("direct")
+        .parse::<ExitMode>()
+        .map_err(|_| AdminError::InvalidInput("Invalid exit mode".to_string()))?;
+
+    let transit_page_override = req
+        .transit_page_override
+        .as_deref()
+        .unwrap_or("follow")
+        .parse::<PageOverride>()
+        .map_err(|_| AdminError::InvalidInput("Invalid transit page override".to_string()))?;
+
+    let exit_page_override = req
+        .exit_page_override
+        .as_deref()
+        .unwrap_or("follow")
+        .parse::<PageOverride>()
+        .map_err(|_| AdminError::InvalidInput("Invalid exit page override".to_string()))?;
+
+    let url = UrlRecord {
+        id: Some(id),
+        name: req.name,
+        link: req.link,
+        note: req.note,
+        entry_domain: req.entry_domain,
+        transit_layers: req.transit_layers.unwrap_or(2),
+        exit_mode,
+        transit_page_override,
+        exit_page_override,
+    };
+
+    let mut storage = state.storage.lock().await;
+    storage.update_url(url)?;
+
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UrlCategoryRequest {
+    pub category_id: i64,
+}
+
+pub async fn add_url_to_category(
+    State(state): State<AppState>,
+    session: Session,
+    axum::extract::Path(url_id): axum::extract::Path<i64>,
+    Json(req): Json<UrlCategoryRequest>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
+    let mut storage = state.storage.lock().await;
+    storage.add_url_to_category(url_id, req.category_id)?;
+
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+pub async fn remove_url_from_category(
+    State(state): State<AppState>,
+    session: Session,
+    axum::extract::Path((url_id, category_id)): axum::extract::Path<(i64, i64)>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    require_auth(&session).await?;
+    let mut storage = state.storage.lock().await;
+    storage.remove_url_from_category(url_id, category_id)?;
+
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+pub async fn get_url_categories(
+    State(state): State<AppState>,
+    session: Session,
+    axum::extract::Path(url_id): axum::extract::Path<i64>,
+) -> Result<Json<Vec<CategoryRecord>>, AdminError> {
+    require_auth(&session).await?;
+    let storage = state.storage.lock().await;
+    let categories = storage.get_url_categories(url_id)?;
+    Ok(Json(categories))
+}
+
 // ============================================================================
 // Category handlers
 // ============================================================================
