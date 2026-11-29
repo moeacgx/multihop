@@ -1663,6 +1663,6 @@ async fn overview_counts_domains_urls_and_categories() {
     ] {
         assert!(page.contains(word), "概览缺少「{}」", word);
     }
-    assert!(page.contains("<b>2</b><small>全部短链</small>"));
-    assert!(page.contains("<b>1</b><small>全部分类</small>"));
+    assert!(page.contains("<div class=\"stat-value\">2</div>"));
+    assert!(page.contains("<div class=\"stat-value\">1</div>"));
 }

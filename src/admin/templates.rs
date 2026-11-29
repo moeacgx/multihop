@@ -39,11 +39,14 @@ pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
     let mut menu = String::new();
     for (key, href, label) in MENU {
         let class = if key == active {
-            " class=\"active\""
+            " class=\"nav-link active\""
         } else {
-            ""
+            " class=\"nav-link\""
         };
-        menu.push_str(&format!("<a href=\"{}\"{}>{}</a>", href, class, label));
+        menu.push_str(&format!(
+            "<div class=\"nav-item\"><a href=\"{}\"{}>{}</a></div>",
+            href, class, label
+        ));
     }
     format!(
         r##"<!DOCTYPE html>
@@ -55,15 +58,26 @@ pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
 <body data-page="{active}">
-<aside class="sidebar">
-<div class="brand">多跳跳转</div>
-<nav>{menu}</nav>
-<form class="logout" method="post" action="/admin/logout"><button type="submit">退出登录</button></form>
-</aside>
+<nav class="navbar">
+<div class="navbar-brand">🔗 多跳跳转</div>
+<div class="navbar-nav">
+{menu}
+</div>
+<div class="navbar-footer">
+<form method="post" action="/admin/logout"><button type="submit">🚪 退出登录</button></form>
+</div>
+</nav>
 <main>
-<header class="topbar"><h1>{title}</h1><span class="user">当前账号：{user}</span></header>
-<div class="content">
+<div class="navbar-top">
+<h1>{title}</h1>
+<span class="user">当前账号：{user}</span>
+</div>
+<div class="page-wrapper">
+<div class="page-body">
+<div class="container-xl">
 {body}
+</div>
+</div>
 </div>
 </main>
 <div id="toasts" aria-live="polite"></div>
@@ -80,7 +94,7 @@ pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
 
 pub fn login_page(error: Option<&str>) -> String {
     let error_html = match error {
-        Some(e) => format!("<div class=\"notice bad\" role=\"alert\">{}</div>", esc(e)),
+        Some(e) => format!("<div class=\"alert alert-danger\" role=\"alert\"><span class=\"alert-icon\">✕</span><div class=\"alert-content\">{}</div></div>", esc(e)),
         None => String::new(),
     };
     format!(
@@ -93,14 +107,27 @@ pub fn login_page(error: Option<&str>) -> String {
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
 <body class="login-page" data-page="login">
-<form class="login-box" method="post" action="/admin/login">
-<h1>多跳跳转后台</h1>
-<p class="sub">请登录管理员账号</p>
+<div class="page-center">
+<div class="card">
+<div class="card-body">
+<div class="login-logo">🔗</div>
+<h1 class="login-title">多跳跳转后台</h1>
+<p class="login-subtitle">请登录管理员账号</p>
 {error}
-<div class="field"><label for="username">用户名</label><input type="text" id="username" name="username" required autofocus autocomplete="username"></div>
-<div class="field"><label for="password">密码</label><input type="password" id="password" name="password" required autocomplete="current-password"></div>
-<button type="submit" class="btn primary">登录</button>
+<form method="post" action="/admin/login" novalidate>
+<div class="form-group">
+<label class="form-label">用户名</label>
+<input type="text" name="username" class="form-control" placeholder="admin" required autofocus autocomplete="username">
+</div>
+<div class="form-group">
+<label class="form-label">密码</label>
+<input type="password" name="password" class="form-control" placeholder="••••••••" required autocomplete="current-password">
+</div>
+<button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">登录</button>
 </form>
+</div>
+</div>
+</div>
 </body>
 </html>"##,
         error = error_html
@@ -136,27 +163,27 @@ fn override_label(value: &str) -> &'static str {
 
 fn color_badge(color: Option<&str>) -> String {
     match color {
-        Some("normal") => "<span class=\"badge ok\">正常</span>".to_string(),
-        Some("yellow") => "<span class=\"badge warn\">黄色</span>".to_string(),
-        Some("red") => "<span class=\"badge bad\">红色</span>".to_string(),
-        _ => "<span class=\"badge muted\">未检测</span>".to_string(),
+        Some("normal") => "<span class=\"badge badge-success\">正常</span>".to_string(),
+        Some("yellow") => "<span class=\"badge badge-warning\">黄色</span>".to_string(),
+        Some("red") => "<span class=\"badge badge-danger\">红色</span>".to_string(),
+        _ => "<span class=\"badge badge-secondary\">未检测</span>".to_string(),
     }
 }
 
 fn pooled_badge(pooled: bool) -> String {
     if pooled {
-        "<span class=\"badge ok\">已入池</span>".to_string()
+        "<span class=\"badge badge-success\">已入池</span>".to_string()
     } else {
-        "<span class=\"badge muted\">未入池</span>         <div class=\"sub\">需要 Cloudflare 接入成功（DNS 和证书都好）后才入池，<a href=\"/admin/cloudflare\">去接入</a></div>"
+        "<span class=\"badge badge-secondary\">未入池</span> <small style=\"color: #6b7280;\">需要 Cloudflare 接入成功（DNS 和证书都好）后才入池，<a href=\"/admin/cloudflare\">去接入</a></small>"
             .to_string()
     }
 }
 
 fn on_off_badge(on: bool) -> String {
     if on {
-        "<span class=\"badge ok\">开启</span>".to_string()
+        "<span class=\"badge badge-success\">开启</span>".to_string()
     } else {
-        "<span class=\"badge muted\">关闭</span>".to_string()
+        "<span class=\"badge badge-secondary\">关闭</span>".to_string()
     }
 }
 
@@ -201,7 +228,7 @@ fn short_link_cell(url: &UrlView) -> String {
 }
 
 fn notice_no_entry() -> &'static str {
-    "<div class=\"notice warn\">入口池里还没有域名，短链需要选定一个入口域名。请先到<a href=\"/admin/domains\">域名池</a>添加入口域名。</div>"
+    "<div class=\"alert alert-warning\" role=\"alert\"><span class=\"alert-icon\">⚠️</span><div class=\"alert-content\">入口池里还没有域名，短链需要选定一个入口域名。请先到<a href=\"/admin/domains\">域名池</a>添加入口域名。</div></div>"
 }
 
 // ============================================================================
@@ -229,54 +256,90 @@ pub fn dashboard_body(data: &OverviewData) -> String {
     if count("entry") == 0 {
         html.push_str(notice_no_entry());
     }
-    html.push_str("<div class=\"grid\">");
-    for (pool, href) in [("entry", "入口"), ("transit", "中转"), ("exit", "出口")] {
+    html.push_str("<div class=\"row\">");
+    for (pool, label, icon, color) in [
+        ("entry", "入口域名", "🌐", "primary"),
+        ("transit", "中转域名", "🔀", "info"),
+        ("exit", "出口域名", "🏁", "success"),
+    ] {
+        let n = count(pool);
+        let p = pooled(pool);
         html.push_str(&format!(
-            "<a class=\"stat\" href=\"/admin/domains#pool-{pool}\"><span>{label}域名</span><b>{n}</b><small>已入池 {p}</small></a>",
+            "<a href=\"/admin/domains#pool-{pool}\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
+             <div class=\"stat-icon {color}\">{icon}</div>\
+             <div class=\"stat-content\">\
+             <div class=\"stat-label\">{label}</div>\
+             <div class=\"stat-value\">{n}</div>\
+             <div class=\"stat-description\">已入池 {p} 个</div>\
+             </div>\
+             </a>",
             pool = pool,
-            label = href,
-            n = count(pool),
-            p = pooled(pool)
+            label = label,
+            icon = icon,
+            color = color,
+            n = n,
+            p = p
         ));
     }
-    html.push_str(&format!(
-        "<a class=\"stat\" href=\"/admin/urls\"><span>短链</span><b>{}</b><small>全部短链</small></a>\
-         <a class=\"stat\" href=\"/admin/categories\"><span>分类</span><b>{}</b><small>全部分类</small></a></div>",
-        data.url_count, data.category_count
-    ));
+    html.push_str(&format!("<a href=\"/admin/urls\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
+                 <div class=\"stat-icon primary\">🔗</div>\
+                 <div class=\"stat-content\">\
+                 <div class=\"stat-label\">短链</div>\
+                 <div class=\"stat-value\">{}</div>\
+                 <div class=\"stat-description\">全部短链</div>\
+                 </div>\
+                 </a>", data.url_count));
+    html.push_str(&format!("<a href=\"/admin/categories\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
+                 <div class=\"stat-icon success\">📁</div>\
+                 <div class=\"stat-content\">\
+                 <div class=\"stat-label\">分类</div>\
+                 <div class=\"stat-value\">{}</div>\
+                 <div class=\"stat-description\">全部分类</div>\
+                 </div>\
+                 </a></div>", data.category_count));
 
     let s = data.switches;
     html.push_str(&format!(
-        "<div class=\"card\"><div class=\"head\"><h2>全局开关</h2><a href=\"/admin/switches\">去修改</a></div>\
-         <dl class=\"kv\">\
-         <dt>调度开关</dt><dd>{}　{}</dd>\
-         <dt>中转页面开关</dt><dd>{}　默认的 0.5 秒停留页</dd>\
-         <dt>出口页面开关</dt><dd>{}　默认的 0.5 秒停留页</dd></dl></div>",
+        "<div class=\"card\"><div class=\"card-header\"><h3>全局开关</h3><a href=\"/admin/switches\" class=\"btn btn-sm btn-secondary\">去修改</a></div>\
+         <div class=\"card-body\">\
+         <div style=\"display: grid; gap: 1rem;\">\
+         <div style=\"display: flex; justify-content: space-between; align-items: center;\">\
+         <div><strong>调度开关</strong><br><small style=\"color: #6b7280;\">{}　默认的 0.5 秒停留页</small></div>\
+         <div>{}</div>\
+         </div>\
+         <div style=\"display: flex; justify-content: space-between; align-items: center;\">\
+         <div><strong>中转页面开关</strong><br><small style=\"color: #6b7280;\">黄色和红色域名的抽取状态</small></div>\
+         <div>{}</div>\
+         </div>\
+         <div style=\"display: flex; justify-content: space-between; align-items: center;\">\
+         <div><strong>出口页面开关</strong><br><small style=\"color: #6b7280;\">出口页面的显示状态</small></div>\
+         <div>{}</div>\
+         </div>\
+         </div>\
+         </div></div>",
+        if s.dispatch { "黄色和红色域名也参与抽取" } else { "黄色和红色域名退出抽取" },
         on_off_badge(s.dispatch),
-        if s.dispatch {
-            "黄色和红色域名也参与抽取"
-        } else {
-            "黄色和红色域名退出抽取"
-        },
         on_off_badge(s.transit_page),
         on_off_badge(s.exit_page),
     ));
 
     html.push_str(
-        "<div class=\"card\"><div class=\"head\"><h2>最近监测结果</h2><a href=\"/admin/monitor\">去拨测监测</a></div>",
+        "<div class=\"card\"><div class=\"card-header\"><h3>最近监测结果</h3><a href=\"/admin/monitor\" class=\"btn btn-sm btn-secondary\">去拨测监测</a></div>\
+         <div class=\"card-body card-table\">",
     );
     html.push_str(&checks_table(
         data.checks,
         "还没有检测记录。到拨测监测页点「立即检测一次」。",
     ));
-    html.push_str("</div>");
+    html.push_str("</div></div>");
 
     html.push_str(&format!(
-        "<div class=\"card\"><div class=\"head\"><h2>Cloudflare 接入</h2><a href=\"/admin/cloudflare\">去查看</a></div><p>{}</p></div>",
+        "<div class=\"card\"><div class=\"card-header\"><h3>Cloudflare 接入</h3><a href=\"/admin/cloudflare\" class=\"btn btn-sm btn-secondary\">去查看</a></div>\
+         <div class=\"card-body\">{}</div></div>",
         if data.cloudflare_ready {
-            "环境变量已配置完整，可以接入新域名。"
+            "<div class=\"alert alert-success\"><span class=\"alert-icon\">✓</span><div class=\"alert-content\">环境变量已配置完整，可以接入新域名。</div></div>"
         } else {
-            "环境变量还没有配置完整，暂时不能接入新域名。"
+            "<div class=\"alert alert-warning\"><span class=\"alert-icon\">⚠️</span><div class=\"alert-content\">环境变量还没有配置完整，暂时不能接入新域名。</div></div>"
         }
     ));
     html
@@ -284,26 +347,30 @@ pub fn dashboard_body(data: &OverviewData) -> String {
 
 fn checks_table(checks: &[MonitorCheck], empty: &str) -> String {
     if checks.is_empty() {
-        return format!("<div class=\"empty\">{}</div>", esc(empty));
+        return format!("<div class=\"empty\"><div class=\"empty-icon\">📋</div><div class=\"empty-title\">暂无数据</div><div class=\"empty-description\">{}</div></div>", esc(empty));
     }
     let mut html = String::from(
-        "<div class=\"table-wrap\"><table><thead><tr><th>时间</th><th>根域名</th><th>结果</th><th>说明</th></tr></thead><tbody>",
+        "<table class=\"table table-vcenter table-nowrap\">\
+         <thead>\
+         <tr><th>时间</th><th>根域名</th><th>结果</th><th>说明</th></tr>\
+         </thead>\
+         <tbody>",
     );
     for c in checks {
         let result = if c.ok {
             color_badge(c.color.as_deref())
         } else {
-            "<span class=\"badge bad\">检测失败</span>".to_string()
+            "<span class=\"badge badge-danger\">检测失败</span>".to_string()
         };
         html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
             time_cell(Some(c.checked_at)),
             esc(&c.root_domain),
             result,
             esc(&c.message)
         ));
     }
-    html.push_str("</tbody></table></div>");
+    html.push_str("</tbody></table>");
     html
 }
 
@@ -313,30 +380,40 @@ fn checks_table(checks: &[MonitorCheck], empty: &str) -> String {
 
 pub fn domains_body(domains: &[DomainView]) -> String {
     let mut html = String::from(
-        r##"<div class="notice info">新添加的域名先处于「未入池」，不会被抽取。到 <a href="/admin/cloudflare">Cloudflare</a> 页接入 DNS 和证书成功后才会入池。</div>
+        r##"<div class="alert alert-info"><span class="alert-icon">ℹ️</span><div class="alert-content">新添加的域名先处于「未入池」，不会被抽取。到 <a href="/admin/cloudflare">Cloudflare</a> 页接入 DNS 和证书成功后才会入池。</div></div>
 <div class="card">
-<div class="tabs"><button type="button" class="active" data-tab="single">添加单个</button><button type="button" data-tab="batch">批量粘贴添加</button></div>
-<div class="tab-panel" data-panel="single">
+<div class="card-header"><h3>添加域名</h3></div>
+<div class="card-body">
+<ul class="nav nav-tabs" role="tablist">
+<li class="nav-item"><a class="nav-link active" data-tab="single" role="tab">添加单个</a></li>
+<li class="nav-item"><a class="nav-link" data-tab="batch" role="tab">批量粘贴添加</a></li>
+</ul>
+</div>
+<div class="tab-pane active" data-pane="single" role="tabpanel">
+<div class="card-body">
 <form id="domain-form" novalidate>
-<div class="form-grid">
-<div class="field"><label for="d-pool">域名池<span class="req">*</span></label><select id="d-pool" name="pool"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
-<div class="field"><label for="d-root">根域名<span class="req">*</span></label><input type="text" id="d-root" name="root_domain" placeholder="例如 example.com" autocomplete="off"><div class="error"></div></div>
-<div class="field" data-entry-only><label for="d-prefix">入口前缀<span class="req">*</span></label><input type="text" id="d-prefix" name="prefix" placeholder="例如 go" autocomplete="off"><div class="hint">入口地址是「前缀.根域名」，添加后前缀不能改。</div><div class="error"></div></div>
-<div class="field"><label for="d-note">备注</label><input type="text" id="d-note" name="note" autocomplete="off"></div>
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
+<div class="form-group"><label class="form-label">域名池<span class="form-required">*</span></label><select id="d-pool" name="pool" class="form-control"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
+<div class="form-group"><label class="form-label">根域名<span class="form-required">*</span></label><input type="text" id="d-root" name="root_domain" class="form-control" placeholder="例如 example.com" autocomplete="off"><div class="form-feedback"></div></div>
+<div class="form-group" data-entry-only style="display: none;"><label class="form-label">入口前缀<span class="form-required">*</span></label><input type="text" id="d-prefix" name="prefix" class="form-control" placeholder="例如 go" autocomplete="off"><div class="form-hint">入口地址是「前缀.根域名」，添加后前缀不能改。</div><div class="form-feedback"></div></div>
+<div class="form-group"><label class="form-label">备注</label><input type="text" id="d-note" name="note" class="form-control" autocomplete="off"></div>
 </div>
-<div class="form-actions"><button type="submit" class="btn primary">添加</button></div>
+<div style="display: flex; gap: 0.75rem;"><button type="submit" class="btn btn-primary">添加</button></div>
 </form>
 </div>
-<div class="tab-panel" data-panel="batch" hidden>
+</div>
+<div class="tab-pane" data-pane="batch" role="tabpanel" hidden>
+<div class="card-body">
 <form id="batch-form" novalidate>
-<div class="form-grid">
-<div class="field"><label for="b-pool">域名池<span class="req">*</span></label><select id="b-pool" name="pool"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
-<div class="field" data-entry-only><label for="b-prefix">默认入口前缀</label><input type="text" id="b-prefix" name="prefix" placeholder="例如 go" autocomplete="off"><div class="hint">某一行没写前缀时用它。</div></div>
-<div class="field wide"><label for="b-text">域名列表<span class="req">*</span></label><textarea id="b-text" name="text" placeholder="每行一个，例如：&#10;a.example.com&#10;b.example.com&#10;入口池可以写成：根域名 前缀 备注"></textarea><div class="hint">每行一个域名。同一行里的根域名、前缀、备注用空格、逗号或制表符分开。每一行单独判断，写错的行不影响其他行。</div><div class="error"></div></div>
+<div style="display: grid; gap: 1.5rem;">
+<div class="form-group"><label class="form-label">域名池<span class="form-required">*</span></label><select id="b-pool" name="pool" class="form-control"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
+<div class="form-group" data-entry-only style="display: none;"><label class="form-label">默认入口前缀</label><input type="text" id="b-prefix" name="prefix" class="form-control" placeholder="例如 go" autocomplete="off"><div class="form-hint">某一行没写前缀时用它。</div></div>
+<div class="form-group"><label class="form-label">域名列表<span class="form-required">*</span></label><textarea id="b-text" name="text" class="form-control" placeholder="每行一个，例如：&#10;a.example.com&#10;b.example.com&#10;入口池可以写成：根域名 前缀 备注"></textarea><div class="form-hint">每行一个域名。同一行里的根域名、前缀、备注用空格、逗号或制表符分开。每一行单独判断，写错的行不影响其他行。</div><div class="form-feedback"></div></div>
 </div>
-<div class="form-actions"><button type="submit" class="btn primary">批量添加</button></div>
-<div class="result-list" id="batch-result"></div>
+<div style="display: flex; gap: 0.75rem;"><button type="submit" class="btn btn-primary">批量添加</button></div>
+<div id="batch-result"></div>
 </form>
+</div>
 </div>
 </div>
 "##,
@@ -345,22 +422,22 @@ pub fn domains_body(domains: &[DomainView]) -> String {
     for pool in ["entry", "transit", "exit"] {
         let rows: Vec<&DomainView> = domains.iter().filter(|d| d.pool == pool).collect();
         html.push_str(&format!(
-            "<section class=\"card\" id=\"pool-{pool}\" data-pool=\"{pool}\"><div class=\"head\"><h2>{label} <span class=\"count\">共 {n} 个，已入池 {p} 个</span></h2>\
-             <div class=\"toolbar\"><button type=\"button\" class=\"btn sm danger\" data-action=\"delete-selected\">删除选中</button></div></div>",
+            "<section class=\"card\" id=\"pool-{pool}\" data-pool=\"{pool}\"><div class=\"card-header\" style=\"display: flex; justify-content: space-between; align-items: center;\"><div><h3 style=\"margin: 0;\">{label}</h3><small style=\"color: #6b7280;\">共 {n} 个，已入池 {p} 个</small></div>\
+             <div style=\"display: flex; gap: 0.75rem;\"><button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-selected\">删除选中</button></div></div>",
             pool = pool,
             label = pool_label(pool),
             n = rows.len(),
             p = rows.iter().filter(|d| d.pooled).count()
         ));
         if rows.is_empty() {
-            html.push_str("<div class=\"empty\">这个池里还没有域名。</div></section>");
+            html.push_str("<div class=\"card-body\"><div class=\"empty\"><div class=\"empty-icon\">🗂️</div><div class=\"empty-title\">暂无域名</div><div class=\"empty-description\">这个池里还没有域名。</div></div></div></section>");
             continue;
         }
-        html.push_str("<div class=\"table-wrap\"><table><thead><tr><th><input type=\"checkbox\" data-action=\"select-all\" aria-label=\"全选\"></th><th>根域名</th>");
+        html.push_str("<div class=\"card-body card-table\"><table class=\"table table-vcenter table-nowrap\"><thead><tr><th style=\"width: 40px;\"><input type=\"checkbox\" data-action=\"select-all\" aria-label=\"全选\" class=\"form-check-input\"></th><th>根域名</th>");
         if pool == "entry" {
             html.push_str("<th>入口地址</th>");
         }
-        html.push_str("<th>备注</th><th>入池状态</th><th>监测状态</th><th>上次检测</th><th>操作</th></tr></thead><tbody>");
+        html.push_str("<th>备注</th><th>入池状态</th><th>监测状态</th><th>上次检测</th><th style=\"width: 150px;\">操作</th></tr></thead><tbody>");
         for d in rows {
             let entry_cell = if pool == "entry" {
                 format!(
@@ -374,11 +451,16 @@ pub fn domains_body(domains: &[DomainView]) -> String {
             let reason = d
                 .reason
                 .as_deref()
-                .map(|r| format!("<div class=\"sub\">{}</div>", esc(r)))
+                .map(|r| {
+                    format!(
+                        "<div style=\"font-size: 0.75rem; color: #6b7280;\">{}</div>",
+                        esc(r)
+                    )
+                })
                 .unwrap_or_default();
             html.push_str(&format!(
-                "<tr data-domain=\"{dom}\" data-note=\"{note_attr}\"><td><input type=\"checkbox\" class=\"row-check\" value=\"{dom}\" aria-label=\"选择 {dom}\"></td><td>{dom}</td>{entry}<td>{note}</td><td>{pooled}</td><td>{color}{reason}</td><td>{time}</td>\
-                 <td class=\"actions\"><button type=\"button\" class=\"btn sm\" data-action=\"edit-note\">编辑备注</button><button type=\"button\" class=\"btn sm danger\" data-action=\"delete-domain\">删除</button></td></tr>",
+                "<tr data-domain=\"{dom}\" data-note=\"{note_attr}\"><td><input type=\"checkbox\" class=\"row-check form-check-input\" value=\"{dom}\" aria-label=\"选择 {dom}\"></td><td><code>{dom}</code></td>{entry}<td>{note}</td><td>{pooled}</td><td>{color}{reason}</td><td>{time}</td>\
+                 <td><div style=\"display: flex; gap: 0.5rem; flex-wrap: wrap;\"><button type=\"button\" class=\"btn btn-sm btn-secondary\" data-action=\"edit-note\">编辑备注</button><button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-domain\">删除</button></div></td></tr>",
                 dom = esc(&d.root_domain),
                 note_attr = esc(d.note.as_deref().unwrap_or("")),
                 entry = entry_cell,

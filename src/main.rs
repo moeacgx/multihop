@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(retrieved.root_domain, "entry.example.com");
         assert_eq!(retrieved.pool, DomainPool::Entry);
         assert_eq!(retrieved.prefix, Some("short".to_string()));
-        assert_eq!(retrieved.pooled, false);
+        assert!(!retrieved.pooled);
 
         // Add transit domain (no prefix)
         let transit_domain = RootDomainRecord {
@@ -467,9 +467,9 @@ mod tests {
 
         // Check defaults
         let switches = storage.get_switches().unwrap();
-        assert_eq!(switches.dispatch, false);
-        assert_eq!(switches.transit_page, true);
-        assert_eq!(switches.exit_page, true);
+        assert!(!switches.dispatch);
+        assert!(switches.transit_page);
+        assert!(switches.exit_page);
 
         // Update
         let new_switches = SwitchesRecord {
@@ -481,9 +481,9 @@ mod tests {
 
         // Verify
         let updated = storage.get_switches().unwrap();
-        assert_eq!(updated.dispatch, true);
-        assert_eq!(updated.transit_page, false);
-        assert_eq!(updated.exit_page, true);
+        assert!(updated.dispatch);
+        assert!(!updated.transit_page);
+        assert!(updated.exit_page);
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         storage.add_domain(domain).unwrap();
 
         let retrieved = storage.get_domain("pending.example.com").unwrap();
-        assert_eq!(retrieved.pooled, false);
+        assert!(!retrieved.pooled);
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
             assert_eq!(domain.pool, DomainPool::Entry);
             assert_eq!(domain.prefix, Some("persist".to_string()));
             assert_eq!(domain.note, Some("Test persistence".to_string()));
-            assert_eq!(domain.pooled, true);
+            assert!(domain.pooled);
         }
 
         // Cleanup

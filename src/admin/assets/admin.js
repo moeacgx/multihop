@@ -1,4 +1,4 @@
-/* 多跳跳转后台页面脚本：原生 JS，调用 /admin/api，不依赖任何外部资源。 */
+/* 多跳跳转后台页面脚本：Tabler UI 兼容版本，原生 JS，不依赖任何外部资源。 */
 (function () {
   'use strict';
 
@@ -12,7 +12,7 @@
     if (!box) { return; }
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || 'ok');
-    el.textContent = message;
+    el.innerHTML = '<span class="toast-icon">' + (kind === 'err' ? '✕' : kind === 'info' ? 'ℹ' : '✓') + '</span><div class="toast-content">' + message + '</div>';
     box.appendChild(el);
     setTimeout(function () { el.remove(); }, kind === 'err' ? 8000 : 4000);
   }
@@ -68,20 +68,25 @@
   function fail(err) { toast(err && err.message ? err.message : '操作失败', 'err'); }
 
   // ---------- 表单校验 ----------
-  function fieldOf(input) { return input.closest('.field'); }
+  function fieldOf(input) { return input.closest('.form-group'); }
   function setError(input, message) {
     var field = fieldOf(input);
     if (!field) { return; }
-    field.classList.add('invalid');
-    var box = $('.error', field);
-    if (box) { box.textContent = message; }
+    input.classList.add('is-invalid');
+    var box = $('.form-feedback', field);
+    if (box) { box.textContent = message; } else {
+      var feedback = document.createElement('div');
+      feedback.className = 'form-feedback';
+      feedback.textContent = message;
+      field.appendChild(feedback);
+    }
   }
   function clearErrors(form) {
-    $$('.field.invalid', form).forEach(function (f) { f.classList.remove('invalid'); });
-    $$('.field .error', form).forEach(function (e) { e.textContent = ''; });
+    $$('input.is-invalid, select.is-invalid, textarea.is-invalid', form).forEach(function (f) { f.classList.remove('is-invalid'); });
+    $$('.form-feedback', form).forEach(function (e) { e.textContent = ''; });
   }
   function firstInvalid(form) {
-    var field = $('.field.invalid input, .field.invalid select, .field.invalid textarea', form);
+    var field = $('.form-group .is-invalid', form);
     if (field) { field.focus(); }
   }
 
@@ -112,6 +117,15 @@
   }
 
   // ---------- 标签页 ----------
+  $$('.nav-tabs .nav-link[data-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var container = btn.closest('.card') || btn.closest('[data-tabs-container]');
+      $$('.nav-tabs .nav-link', container).forEach(function (b) { b.classList.toggle('active', b === btn); });
+      $$('.tab-pane', container).forEach(function (p) { p.classList.toggle('active', p.dataset.pane === btn.dataset.tab); });
+    });
+  });
+
+  // 兼容旧选择器
   $$('.tabs button[data-tab]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var card = btn.closest('.card');
@@ -122,11 +136,10 @@
 
   // ---------- 全选 ----------
   document.addEventListener('change', function (e) {
-    var el = e.target;
-    if (el.matches && el.matches('input[data-action="select-all"]')) {
-      var table = el.closest('table');
-      $$('input.row-check', table).forEach(function (c) { c.checked = el.checked; });
-    }
+    var el = e.target.closest ? e.target.closest('input[data-action="select-all"]') : null;
+    if (!el) { return; }
+    var table = el.closest('table');
+    $$('input.row-check', table).forEach(function (c) { c.checked = el.checked; });
   });
 
   function checkedDomains(root) {
@@ -146,12 +159,15 @@
       });
     },
 
-    'close-dialog': function (el) { el.closest('dialog').close(); },
+    'close-dialog': function (el) {
+      var dialog = el.closest('.modal');
+      if (dialog) { dialog.classList.remove('show'); }
+    },
 
     // ----- 域名池 -----
     'delete-domain': function (el) { deleteDomains([el.closest('tr').dataset.domain], el); },
     'delete-selected': function (el) {
-      var list = checkedDomains(el.closest('section'));
+      var list = checkedDomains(el.closest('section') || el.closest('[data-pool]'));
       if (!list.length) { toast('请先勾选要删除的域名', 'err'); return; }
       deleteDomains(list, el);
     },
@@ -181,13 +197,13 @@
     // ----- 分类 -----
     'edit-category': function (el) {
       var row = el.closest('tr');
-      var dialog = $('#category-dialog');
+      var modal = $('#category-modal');
       var form = $('#category-edit-form');
       clearErrors(form);
       form.elements.id.value = row.dataset.id;
       form.elements.name.value = row.dataset.name;
       form.elements.note.value = row.dataset.note;
-      dialog.showModal();
+      if (modal) { modal.classList.add('show'); }
     },
     'delete-category': function (el) {
       var row = el.closest('tr');
@@ -246,75 +262,80 @@
     }
     ['#d-pool', '#b-pool'].forEach(function (sel) {
       var select = $(sel);
+      if (!select) { return; }
       select.addEventListener('change', function () { toggleEntryFields(select); });
       toggleEntryFields(select);
     });
 
     var form = $('#domain-form');
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      clearErrors(form);
-      var pool = form.elements.pool.value;
-      var root = form.elements.root_domain.value.trim();
-      var prefix = form.elements.prefix.value.trim();
-      if (!root) { setError(form.elements.root_domain, '请填写根域名'); }
-      else if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\.?$/.test(root)) { setError(form.elements.root_domain, '根域名格式不对，例如 example.com'); }
-      if (pool === 'entry') {
-        if (!prefix) { setError(form.elements.prefix, '入口域名必须填写前缀'); }
-        else if (!/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/.test(prefix)) { setError(form.elements.prefix, '前缀只能用字母、数字和连字符'); }
-      }
-      if ($('.field.invalid', form)) { firstInvalid(form); return; }
-      var button = $('button[type=submit]', form);
-      busy(button, true);
-      api('POST', '/admin/api/domains', {
-        root_domain: root, pool: pool, prefix: pool === 'entry' ? prefix : null, note: form.elements.note.value.trim() || null
-      }).then(function () {
-        flash('已添加 ' + root.toLowerCase() + '，当前是未入池状态');
-        location.reload();
-      }, function (err) { busy(button, false); fail(err); });
-    });
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearErrors(form);
+        var pool = form.elements.pool.value;
+        var root = form.elements.root_domain.value.trim();
+        var prefix = form.elements.prefix.value.trim();
+        if (!root) { setError(form.elements.root_domain, '请填写根域名'); }
+        else if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\.?$/.test(root)) { setError(form.elements.root_domain, '根域名格式不对，例如 example.com'); }
+        if (pool === 'entry') {
+          if (!prefix) { setError(form.elements.prefix, '入口域名必须填写前缀'); }
+          else if (!/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/.test(prefix)) { setError(form.elements.prefix, '前缀只能用字母、数字和连字符'); }
+        }
+        if ($('.form-group .is-invalid', form)) { firstInvalid(form); return; }
+        var button = $('button[type=submit]', form);
+        busy(button, true);
+        api('POST', '/admin/api/domains', {
+          root_domain: root, pool: pool, prefix: pool === 'entry' ? prefix : null, note: form.elements.note.value.trim() || null
+        }).then(function () {
+          flash('已添加 ' + root.toLowerCase() + '，当前是未入池状态');
+          location.reload();
+        }, function (err) { busy(button, false); fail(err); });
+      });
+    }
 
     var batch = $('#batch-form');
-    batch.addEventListener('submit', function (e) {
-      e.preventDefault();
-      clearErrors(batch);
-      var pool = batch.elements.pool.value;
-      var defaultPrefix = batch.elements.prefix.value.trim();
-      var lines = batch.elements.text.value.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
-      if (!lines.length) { setError(batch.elements.text, '请至少填写一行域名'); firstInvalid(batch); return; }
-      var domains = lines.map(function (line) {
-        var parts = line.split(/[\s,，\t]+/).filter(Boolean);
-        if (pool === 'entry') {
-          return { root_domain: parts[0], pool: pool, prefix: parts[1] || defaultPrefix || null, note: parts.slice(2).join(' ') || null };
-        }
-        return { root_domain: parts[0], pool: pool, prefix: null, note: parts.slice(1).join(' ') || null };
-      });
-      var button = $('button[type=submit]', batch);
-      busy(button, true);
-      api('POST', '/admin/api/domains/batch', { domains: domains }).then(function (res) {
-        busy(button, false);
-        if (res.failed === 0) {
-          flash('已添加 ' + res.added + ' 个域名，当前都是未入池状态');
-          location.reload();
-          return;
-        }
-        var box = $('#batch-result');
-        box.innerHTML = '';
-        res.results.forEach(function (r) {
-          var item = document.createElement('div');
-          item.className = 'item ' + (r.success ? 'ok' : 'fail');
-          item.textContent = (r.success ? '✓ ' : '✗ ') + r.root_domain + (r.success ? ' 已添加' : '：' + r.error);
-          box.appendChild(item);
+    if (batch) {
+      batch.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearErrors(batch);
+        var pool = batch.elements.pool.value;
+        var defaultPrefix = batch.elements.prefix.value.trim();
+        var lines = batch.elements.text.value.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+        if (!lines.length) { setError(batch.elements.text, '请至少填写一行域名'); firstInvalid(batch); return; }
+        var domains = lines.map(function (line) {
+          var parts = line.split(/[\s,，\t]+/).filter(Boolean);
+          if (pool === 'entry') {
+            return { root_domain: parts[0], pool: pool, prefix: parts[1] || defaultPrefix || null, note: parts.slice(2).join(' ') || null };
+          }
+          return { root_domain: parts[0], pool: pool, prefix: null, note: parts.slice(1).join(' ') || null };
         });
-        var refresh = document.createElement('button');
-        refresh.type = 'button';
-        refresh.className = 'btn sm';
-        refresh.textContent = '刷新页面查看域名池';
-        refresh.addEventListener('click', function () { location.reload(); });
-        box.appendChild(refresh);
-        toast(res.added + ' 个已添加，' + res.failed + ' 个失败，详情见下方', res.added ? 'info' : 'err');
-      }, function (err) { busy(button, false); fail(err); });
-    });
+        var button = $('button[type=submit]', batch);
+        busy(button, true);
+        api('POST', '/admin/api/domains/batch', { domains: domains }).then(function (res) {
+          busy(button, false);
+          if (res.failed === 0) {
+            flash('已添加 ' + res.added + ' 个域名，当前都是未入池状态');
+            location.reload();
+            return;
+          }
+          var box = $('#batch-result');
+          box.innerHTML = '';
+          res.results.forEach(function (r) {
+            var item = document.createElement('div');
+            item.className = 'result ' + (r.success ? 'ok' : 'fail');
+            item.textContent = (r.success ? '✓ ' : '✗ ') + r.root_domain + (r.success ? ' 已添加' : '：' + r.error);
+            box.appendChild(item);
+          });
+          var refresh = document.createElement('button');
+          refresh.type = 'button';
+          refresh.className = 'btn btn-sm';
+          refresh.textContent = '刷新页面查看域名池';
+          refresh.addEventListener('click', function () { location.reload(); });
+          box.appendChild(refresh);
+          toast(res.added + ' 个已添加，' + res.failed + ' 个失败，详情见下方', res.added ? 'info' : 'err');
+        }, function (err) { busy(button, false); fail(err); });
+      });
+    }
   }
 
   // ---------- 短链页 ----------
@@ -329,6 +350,7 @@
 
   function initUrlForm() {
     var form = $('#url-form');
+    if (!form) { return; }
     var id = form.dataset.id;
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -342,7 +364,7 @@
       if (!form.elements.entry_domain.value) { setError(form.elements.entry_domain, '请选择入口域名'); }
       var layers = Number(layersText);
       if (layersText === '' || !Number.isInteger(layers) || layers < 0) { setError(form.elements.transit_layers, '中转层数必须是 0 或更大的整数'); }
-      if ($('.field.invalid', form)) { firstInvalid(form); return; }
+      if ($('.form-group .is-invalid', form)) { firstInvalid(form); return; }
 
       var body = {
         name: name,
@@ -372,26 +394,30 @@
       return true;
     }
     var form = $('#category-form');
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (!validate(form)) { return; }
-      var button = $('button[type=submit]', form);
-      busy(button, true);
-      api('POST', '/admin/api/categories', { name: form.elements.name.value.trim(), note: form.elements.note.value.trim() || null })
-        .then(function () { flash('分类已创建'); location.reload(); }, function (err) { busy(button, false); fail(err); });
-    });
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!validate(form)) { return; }
+        var button = $('button[type=submit]', form);
+        busy(button, true);
+        api('POST', '/admin/api/categories', { name: form.elements.name.value.trim(), note: form.elements.note.value.trim() || null })
+          .then(function () { flash('分类已创建'); location.reload(); }, function (err) { busy(button, false); fail(err); });
+      });
+    }
     var edit = $('#category-edit-form');
-    edit.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (!validate(edit)) { return; }
-      api('PUT', '/admin/api/categories/' + edit.elements.id.value, { name: edit.elements.name.value.trim(), note: edit.elements.note.value.trim() || null })
-        .then(function () { flash('分类已保存'); location.reload(); }, fail);
-    });
+    if (edit) {
+      edit.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!validate(edit)) { return; }
+        api('PUT', '/admin/api/categories/' + edit.elements.id.value, { name: edit.elements.name.value.trim(), note: edit.elements.note.value.trim() || null })
+          .then(function () { flash('分类已保存'); location.reload(); }, fail);
+      });
+    }
   }
 
   // ---------- 全局开关页 ----------
   function initSwitches() {
-    $$('button.switch').forEach(function (btn) {
+    $$('button.btn-switch, .btn[data-switch]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var key = btn.dataset.switch;
         var next = btn.getAttribute('aria-checked') !== 'true';
@@ -445,7 +471,7 @@
     }, function (err) { busy(button, false); fail(err); });
   }
   function initMonitor() {
-    if ($('#monitor-run').dataset.running === 'true') { pollMonitor(); }
+    if ($('#monitor-run') && $('#monitor-run').dataset.running === 'true') { pollMonitor(); }
   }
 
   // ---------- Cloudflare 页 ----------
@@ -457,7 +483,7 @@
     if (!window.confirm('将把 ' + list.length + ' 个域名接入 Cloudflare：写入 @ 和 * 解析记录并配置证书。这可能需要几十秒，确定开始吗？')) { return; }
     busy(button, true);
     var box = $('#cf-result');
-    box.innerHTML = '<div class="item wait">正在接入，请不要关闭页面…</div>';
+    box.innerHTML = '<div class="result wait">正在接入，请不要关闭页面…</div>';
     api('POST', '/admin/api/plugins/cloudflare/add', { domains: list }).then(function (results) {
       busy(button, false);
       box.innerHTML = '';
@@ -465,7 +491,7 @@
       results.forEach(function (r) {
         if (r.pooled) { pooled += 1; }
         var item = document.createElement('div');
-        item.className = 'item ' + (r.pooled ? 'ok' : (r.status === 'ns_not_switched' ? 'wait' : 'fail'));
+        item.className = 'result ' + (r.pooled ? 'ok' : (r.status === 'ns_not_switched' ? 'wait' : 'fail'));
         var title = document.createElement('div');
         title.textContent = (r.pooled ? '✓ ' : '✗ ') + r.root_domain + '：' + r.message;
         item.appendChild(title);
@@ -485,13 +511,26 @@
       });
       var refresh = document.createElement('button');
       refresh.type = 'button';
-      refresh.className = 'btn sm';
+      refresh.className = 'btn btn-sm';
       refresh.textContent = '刷新状态表';
       refresh.addEventListener('click', function () { location.reload(); });
       box.appendChild(refresh);
       toast(pooled + ' 个已入池，' + (results.length - pooled) + ' 个未入池', pooled === results.length ? 'ok' : 'info');
     }, function (err) { busy(button, false); box.innerHTML = ''; fail(err); });
   }
+
+  // ---------- 模态框关闭 ----------
+  document.addEventListener('click', function (e) {
+    if (e.target.matches('.modal-close') || e.target.closest('.modal-close')) {
+      var modal = e.target.closest('.modal');
+      if (modal) { modal.classList.remove('show'); }
+    }
+  });
+  document.addEventListener('click', function (e) {
+    if (e.target.matches('.modal') && e.target === e.target) {
+      e.target.classList.remove('show');
+    }
+  });
 
   // ---------- 启动 ----------
   var inits = {
