@@ -132,6 +132,32 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 插件页（`/admin/cloudflare`、`/admin/monitor`）的设置表单收在一张默认折叠的卡片里（`src/admin/plugin_templates.rs` 的 `settings_card`），通用的折叠脚本在 `admin.js` 里：带 `data-collapse` 的区块，状态存在 localStorage 的 `multihop:collapsed:<键名>`（1 收起，0 展开），页面上的 `data-open` 是没有记录时的默认值。缺配置或已停用时，折叠的标题行带醒目的徽标和提示，页面上方先放域名状态和检测结果。
 
+## 版本和程序更新
+
+版本号只在 `Cargo.toml` 的 `version` 里写一次，程序用 `env!("CARGO_PKG_VERSION")` 读（`src/update/mod.rs` 的 `CURRENT_VERSION`），`--version`、后台页头和更新比较都用它。命令行入口在 `src/main.rs` 开头：先解析参数（`src/update/cli.rs`），`--version`、`--help`、`update` 在这里处理完就退出，其余才启动服务。`update` 用阻塞的网络请求，所以在异步运行时之外运行。
+
+内置更新在 `src/update/`，网络访问藏在 `ReleaseSource` 后面：真实实现 `GithubSource`（`github.rs`）复用 Cloudflare 插件那套阻塞 `reqwest` 加 rustls，测试用本地假 Release（`testing.rs`），不联网。流程：
+
+1. 请求 `https://api.github.com/repos/moeacgx/multihop/releases/latest`（只带固定的 User-Agent，别的什么都不带），取标签（去掉 `v`）和资产列表。仓库还没有 Release 时 GitHub 回 404，这是「暂时没有可用版本」，不是错误。
+2. 版本按数字段比较（`version.rs`）：相同或远端更低不更新（`--force` 除外）。查版本不分平台，所有平台都能查。
+3. 按平台选资产：只发布 Linux x86_64（glibc）的 `multihop-linux-x86_64.tar.gz`，只有它能自动更新。Windows 能查到新版本，但选不到资产，报「当前是 Windows，自动更新只支持 Linux，请手动下载替换」；其他平台报「暂不支持在当前平台自动更新，请手动下载」。
+4. 下载资产和 `SHA256SUMS`，校验 SHA-256，再在内存里解出程序（只按文件名取，不按路径解压，并检查开头的 ELF 标记）。这几步都不写磁盘，所以校验不通过、下载失败、安装包损坏时原程序和目录原样不动。
+5. 替换自身（`install.rs`）：先把新程序写成同目录的 `.new` 文件，写完整了才动原程序。Linux 把原程序复制成 `.old`，再用原子 rename 把 `.new`（已设成可执行）覆盖到原位置。`install.rs` 里还保留 Windows 的替换逻辑（当前 exe 改名为 `.old`、再把 `.new` 改名到原位置，第二步失败就把 `.old` 改回去），目前没有 Windows 安装包，用不到。`.old` 保留，下次更新先删。
+6. 重启只在后台更新时做（命令行更新只换文件，提示用户自己重启，因为命令行进程不是服务进程）。接口先回复，约 1.5 秒后用 `exec` 换成新程序（同样的参数、工作目录和环境变量）。新程序启动不了时，把 `.old` 改回去，旧程序继续运行。新进程启动时先抢端口（`bind_with_retry`，端口被占用时最多等 30 秒），再启动插件定时任务，所以新旧两个进程不会同时跑定时任务。
+
+`MULTIHOP_UPDATE_DISABLE=1`（或 `true`）关闭整个功能：命令报错、后台不显示「检查更新」也不自动检查、两个接口回 403。服务启动时不会联网检查更新。
+
+后台接口：
+
+- `GET /admin/api/update/check`：返回 `current`、`latest`、`has_update`、`can_apply`、`release_url`、`published_at`、`notes`（更新说明，最多 800 字）和中文 `message`（`can_apply` 为 false 时是不能自动更新的原因）。仓库没有 Release 时返回 200，`latest` 为 `null`，`message` 是「暂时没有可用版本」。连不上 GitHub 回 502 和中文原因。
+- `POST /admin/api/update/apply`：重新查一次最新版本，有新版才下载、校验、替换，成功回 `ok`、`version`、`restarting` 和「更新完成，正在重启，几秒后自动刷新」。已是最新版本回 409；这个平台不能自动更新回 409；下载失败、校验失败回 502；替换失败回 500，都是中文原因，原程序不受影响。同一时间只允许一个更新。
+
+两个接口都要登录，没登录回 401。页面入口在页头右上角，挨着「当前账号」：版本号和「检查更新」按钮（`admin.js` 的 `initUpdate`）。有新版本时用页内模态框（`askConfirm`）显示当前版本、新版本、发布时间和更新说明摘要，按钮是「立即更新」和「稍后」；这个平台不能自动更新时不给「立即更新」，改成显示原因和下载地址。确认后调 apply，提示「正在下载并校验…」，成功后提示「正在重启，几秒后自动刷新」，每 2 秒探测一次服务，恢复后自动刷新；失败给中文原因，并说明原程序没有被改动。
+
+触发有两种，都只发生在后台页面里：手动点「检查更新」，任何时候都真的去查，查完刷新时间戳；自动检查在每次打开后台页面时判断一次，上次检查的时间存在浏览器 localStorage 的 `multihop:last-update-check`，满 24 小时才查，不轮询，没有新版本、没有 Release 或出错都不打扰。
+
+发版由 `.github/workflows/release.yml` 完成：推送 `v*` 标签（或手动指定标签）后，在 Linux 上编译、打包成固定名字的资产 `multihop-linux-x86_64.tar.gz`，生成 `SHA256SUMS` 并发布 GitHub Release。标签必须和 `Cargo.toml` 的版本一致。流程见 `README.md`。
+
 ## 插件运行时
 
 主程序启动时，`src/runtime.rs` 一定启动两个插件的定时任务。每一轮开始前先读当前的启用状态和配置（后台设置优先，其次环境变量）：插件被后台停用，或缺必要的配置，就跳过这一轮，日志里用中文写明原因。在后台改配置或启停，不用重启，下一轮就生效。配置的保存、校验和密钥不回显的规则见 `docs/plugins/cloudflare.md` 和 `docs/plugins/monitor.md`，管理页是 `/admin/plugins`。
@@ -160,7 +186,7 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 改动走独立的 JSON 接口，和只读的页面分开。新添加的根域名先是没入池，保存域名时不调用 Cloudflare，也不跑跳转引擎。删除域名只删池里的记录。
 
-后台的页面全是中文，访问 `/admin` 直接进入：已登录去数据统计页，没登录去登录页。页面有数据统计（首页）、域名池、短链、分类、浏览统计、全局开关、插件管理、拨测监测和 Cloudflare。页面是服务端渲染的，改动由页面脚本调用 JSON 接口，脚本和样式编进主程序，不用外部资源。
+后台的页面全是中文，访问 `/admin` 直接进入：已登录去数据统计页，没登录去登录页。页面有数据统计（首页）、域名池、短链、分类、浏览统计、全局开关、插件管理、拨测监测和 Cloudflare。每页页头右上角显示当前账号、版本号和「检查更新」（见「版本和程序更新」），页头左边的标题下面放各页自己的操作（比如数据统计页的日期范围和筛选）。页面是服务端渲染的，改动由页面脚本调用 JSON 接口，脚本和样式编进主程序，不用外部资源。
 
 后台和插件定时任务共用 `src/runtime.rs` 里的那一个核心（`Arc<std::sync::Mutex<Core>>`）。后台处理请求时在阻塞线程里拿锁，锁不跨 await；拨测和 Cloudflare 的手动操作用核心的插件宿主里同一份插件实例，不另建。
 

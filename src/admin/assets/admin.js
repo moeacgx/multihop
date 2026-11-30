@@ -180,6 +180,7 @@
       if (o.placeholder) { d.input.placeholder = o.placeholder; }
       if (o.maxLength) { d.input.maxLength = o.maxLength; }
     }
+    if (o.hideConfirm) { d.ok.hidden = true; }
     d.cancel.textContent = o.cancelText || '取消';
     d.ok.textContent = o.confirmText || (o.input ? '保存' : '确定');
     return d;
@@ -1379,6 +1380,114 @@
     markQuick(fromInput ? fromInput.value : '', toInput ? toInput.value : '');
   }
 
+  // ---------- 检查更新 ----------
+  // 入口在页头右上角。两种触发：
+  //   手动：点「检查更新」，任何时候都真的去查一次，查完刷新时间戳；
+  //   自动：每次打开后台页面时判断一次，距上次检查满 24 小时才查（时间戳在 localStorage），
+  //         不轮询；没有新版本、没有 Release 或出错都不打扰。
+  // 页面和服务启动本身不联网，是后端接口去问 GitHub。
+  var UPDATE_CHECK_KEY = 'multihop:last-update-check';
+  var UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
+
+  function updateCheckedAt() {
+    try { return Number(localStorage.getItem(UPDATE_CHECK_KEY)) || 0; } catch (e) { return 0; }
+  }
+  function markUpdateChecked() {
+    try { localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now())); } catch (e) { /* 忽略 */ }
+  }
+
+  function initUpdate() {
+    var btn = $('[data-action="check-update"]');
+    if (!btn) { return; } // MULTIHOP_UPDATE_DISABLE=1 时页面里没有这个按钮，也就不会自动检查
+    var label = $('[data-role="label"]', btn);
+    function setBusy(on, text) {
+      btn.disabled = on;
+      btn.classList.toggle('is-busy', on);
+      if (label) { label.textContent = text || '检查更新'; }
+    }
+
+    // 重启期间连不上是正常的：每 2 秒试一次，能打开了就刷新页面
+    function waitForRestart(version) {
+      var tries = 0;
+      var timer = window.setInterval(function () {
+        tries += 1;
+        fetch('/admin/static/admin.css', { cache: 'no-store', credentials: 'same-origin' }).then(function (res) {
+          if (res.ok) {
+            window.clearInterval(timer);
+            flash('已更新到 v' + version, 'ok');
+            location.reload();
+          }
+        }, function () { /* 还在重启，继续等 */ });
+        if (tries >= 30) {
+          window.clearInterval(timer);
+          setBusy(false);
+          toast('等了一分钟还没有恢复。请手动刷新页面；仍打不开就到服务器上看日志（旧版本已保留为 .old 文件）', 'err');
+        }
+      }, 2000);
+    }
+
+    function apply() {
+      setBusy(true, '正在下载并校验…');
+      toast('正在下载并校验…', 'info');
+      api('POST', '/admin/api/update/apply').then(function (out) {
+        toast(out.message, 'info');
+        if (!out.restarting) { setBusy(false); return; }
+        setBusy(true, '正在重启…');
+        // 服务在回复后约 1.5 秒重启，先等几秒再开始探测
+        window.setTimeout(function () { waitForRestart(out.version); }, 4000);
+      }).catch(function (err) {
+        setBusy(false);
+        toast('更新没有完成：' + (err && err.message ? err.message : '未知错误') + '。原来的程序没有被改动，仍在运行。', 'err');
+      });
+    }
+
+    // 有新版本：页内模态框。这个平台不能自动更新时，不给「立即更新」，改成一句说明
+    function showNewVersion(res) {
+      var when = res.published_at ? '，发布于 ' + res.published_at.slice(0, 10) : '';
+      var text = '当前 v' + res.current + '，最新 v' + res.latest + when + '。';
+      var options = {
+        title: '发现新版本 v' + res.latest,
+        icon: '#icon-refresh',
+        subjectLabel: '更新说明',
+        subject: res.notes || '这个版本没有填写更新说明。',
+        cancelText: '稍后'
+      };
+      if (res.can_apply) {
+        options.message = text + '更新后程序会自动重启，后台几秒内暂时打不开。';
+        options.confirmText = '立即更新';
+      } else {
+        options.message = text + res.message;
+        options.hideConfirm = true;
+        options.cancelText = '知道了';
+        if (res.release_url) { options.items = ['下载地址：' + res.release_url]; }
+      }
+      return askConfirm(options).then(function (ok) { if (ok) { apply(); } });
+    }
+
+    function check(manual) {
+      markUpdateChecked();
+      if (manual) { setBusy(true, '检查中…'); }
+      return api('GET', '/admin/api/update/check').then(function (res) {
+        if (manual) { setBusy(false); }
+        if (res.has_update && res.latest) { return showNewVersion(res); }
+        if (!manual) { return; } // 自动检查：没有新版本就不打扰
+        if (!res.latest) { toast(res.message || '暂时没有可用版本', 'info'); return; }
+        toast('已是最新版本 v' + res.current, 'ok');
+      }).catch(function (err) {
+        if (manual) { setBusy(false); fail(err); }
+      });
+    }
+
+    btn.addEventListener('click', function () {
+      if (!btn.disabled) { check(true); }
+    });
+
+    // 自动：打开页面时判断一次，满一天才查。稍等一会儿，先让页面画完
+    if (Date.now() - updateCheckedAt() >= UPDATE_CHECK_EVERY_MS) {
+      window.setTimeout(function () { check(false); }, 1000);
+    }
+  }
+
   // ---------- 启动 ----------
   $$('[data-collapse]').forEach(initCollapse);
   // 从插件管理页点「设置」进来：带 #plugin-settings，直接展开（不改记住的状态）
@@ -1399,4 +1508,5 @@
   if (page === 'switches') { initSwitches(); }
   if (page === 'plugins') { pluginInitCards(); }
   if ($('#plugin-form')) { pluginInitForm(); }
+  initUpdate();
 })();

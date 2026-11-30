@@ -6,19 +6,90 @@ mod runtime;
 mod server;
 mod stats;
 mod storage;
+mod update;
 
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match update::parse_args(&args) {
+        update::Command::Serve => {}
+        update::Command::Version => {
+            println!("{}", update::version_line());
+            return;
+        }
+        update::Command::Help => {
+            print!("{}", update::HELP_TEXT);
+            return;
+        }
+        update::Command::Invalid(message) => {
+            eprintln!("{}", message);
+            std::process::exit(2);
+        }
+        update::Command::Update(options) => {
+            // not inside the async runtime: the update uses blocking HTTP
+            let updater = update::Updater::from_env();
+            let code = update::run_update_command(
+                &updater,
+                options,
+                &mut update::ask_on_terminal,
+                &mut std::io::stdout(),
+            );
+            std::process::exit(code);
+        }
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("无法创建异步运行时")
+        .block_on(serve());
+}
+
+/// Bind the listening port. After an in-place update the old process may still hold it for a
+/// moment, so "address in use" is retried for a while before giving up.
+async fn bind_with_retry(addr: SocketAddr) -> tokio::net::TcpListener {
+    let mut waited = 0;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => return listener,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && waited < 30 => {
+                if waited == 0 {
+                    tracing::warn!(
+                        "端口 {} 还被占用，最多等待 30 秒（更新重启时旧进程正在退出）",
+                        addr
+                    );
+                }
+                waited += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(e) => panic!("无法监听端口 {}：{}", addr, e),
+        }
+    }
+}
+
+async fn serve() {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .init();
 
     tracing::info!("多跳跳转服务启动中");
+
+    // 监听地址：MULTIHOP_BIND（默认 127.0.0.1）和 MULTIHOP_PORT（兼容旧的 ADMIN_PORT，默认 3000）
+    let bind = env::var("MULTIHOP_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port: u16 = env::var("MULTIHOP_PORT")
+        .or_else(|_| env::var("ADMIN_PORT"))
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3000);
+    let addr: SocketAddr = format!("{}:{}", bind, port)
+        .parse()
+        .expect("MULTIHOP_BIND 不是有效的 IP 地址");
+
+    // 先占住端口再启动插件：更新重启时新进程在这里等旧进程退出，不会和它同时跑定时任务
+    let listener = bind_with_retry(addr).await;
 
     // 数据库路径：MULTIHOP_DB_PATH，没设就用当前目录下的 multihop.db
     let storage_path = env::var("MULTIHOP_DB_PATH")
@@ -62,20 +133,6 @@ async fn main() {
         server::PublicConfig::from_env(),
     );
 
-    // 监听地址：MULTIHOP_BIND（默认 127.0.0.1）和 MULTIHOP_PORT（兼容旧的 ADMIN_PORT，默认 3000）
-    let bind = env::var("MULTIHOP_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port: u16 = env::var("MULTIHOP_PORT")
-        .or_else(|_| env::var("ADMIN_PORT"))
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(3000);
-    let addr: SocketAddr = format!("{}:{}", bind, port)
-        .parse()
-        .expect("MULTIHOP_BIND 不是有效的 IP 地址");
-
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .expect("无法监听端口");
     tracing::info!("服务已启动：http://{}（后台在 /admin/login）", addr);
 
     // the peer address is what visitors are told apart by when no CF-Connecting-IP arrives

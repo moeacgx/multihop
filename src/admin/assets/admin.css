@@ -265,6 +265,86 @@ code {
   color: var(--mh-text-3);
 }
 
+/* 页头右上角：当前账号、版本号和「检查更新」，平时只是一行小字 */
+/* 页头：第一行是标题（左）和账号、版本、检查更新（右）；各页自己的操作（如数据统计页的
+   日期范围）单独占第二行，靠右，不和右上角挤在一起 */
+.page-head-main {
+  display: contents;
+}
+.page-head-main > :not(h1) {
+  order: 3;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.head-tools {
+  order: 2;
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--mh-text-3);
+}
+.head-user {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.head-version {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f0f1f3;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mh-text-2);
+}
+.head-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 13px;
+  color: var(--mh-text-2);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.head-update:hover,
+.head-update:focus-visible {
+  background: #ececec;
+  color: var(--mh-primary);
+}
+.head-update:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+.head-update .icon {
+  width: 16px;
+  height: 16px;
+}
+.head-update.is-busy .icon {
+  animation: mh-spin 0.9s linear infinite;
+}
+@keyframes mh-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .head-update.is-busy .icon { animation: none; }
+}
+/* 更新说明可能有好几行，保留换行并限制高度 */
+.mh-dialog .dialog-subject {
+  white-space: pre-line;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
 .app-main {
   min-width: 0;
   margin-left: var(--mh-aside-width);

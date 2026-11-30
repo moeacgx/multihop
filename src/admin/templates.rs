@@ -53,19 +53,30 @@ const MENU: [(&str, &str, &str, &str); 9] = [
 ];
 
 /// The page frame: white sidebar + content
-pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
-    layout_with_actions(title, active, user, "", body)
+pub fn layout(title: &str, active: &str, user: &str, body: &str, update_enabled: bool) -> String {
+    layout_with_actions(title, active, user, "", body, update_enabled)
 }
 
-/// The same frame with controls on the right of the page heading. `actions` is HTML built by
-/// the page (already escaped where it holds data).
+/// The same frame with controls under the page heading (the date range and filters of the data
+/// page). `actions` is HTML built by the page (already escaped where it holds data). The right
+/// side of the heading always holds the account, the version and "检查更新".
 pub fn layout_with_actions(
     title: &str,
     active: &str,
     user: &str,
     actions: &str,
     body: &str,
+    update_enabled: bool,
 ) -> String {
+    // top right of the page head, next to the account: the version of this build and, unless
+    // the built-in update is turned off, a button to look for a newer one
+    let update_button = if update_enabled {
+        "<button type=\"button\" class=\"head-update\" data-action=\"check-update\" \
+         aria-label=\"检查更新\"><svg class=\"icon\"><use href=\"#icon-refresh\"/></svg>\
+         <span data-role=\"label\">检查更新</span></button>"
+    } else {
+        ""
+    };
     let mut menu = String::new();
     for (key, href, label, icon) in MENU {
         let active_class = if key == active { " active" } else { "" };
@@ -120,7 +131,12 @@ pub fn layout_with_actions(
 <div class="app-main">
 <div class="app-content">
 <div class="page-head">
-<div><h1>{title}</h1>{actions}</div>
+<div class="page-head-main"><h1>{title}</h1>{actions}</div>
+<div class="head-tools">
+<span class="head-user">当前账号：{user}</span>
+<span class="head-version" data-role="app-version" title="当前版本">v{version}</span>
+{update_button}
+</div>
 </div>
 {body}
 </div>
@@ -135,6 +151,8 @@ pub fn layout_with_actions(
         menu = menu,
         user = esc(user),
         body = body,
+        version = crate::update::CURRENT_VERSION,
+        update_button = update_button,
         icons_sprite = TABLER_ICONS_SPRITE,
     )
 }

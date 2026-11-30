@@ -1,0 +1,142 @@
+name: Release
+
+# 推送形如 v1.0.0 的标签就自动构建并发布 Release。
+# 也可以在 Actions 页面手动运行，填一个已经存在的标签（比如重新发布 v1.0.0）。
+# 只发布 Linux x86_64 的安装包：内置更新只支持 Linux。
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的标签（如 v1.0.0），这个标签必须已经存在'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # 手动运行时用填写的标签，推标签触发时用被推送的标签
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # 资产名是固定的：程序内置的更新器按这个名字找，不要改
+  ASSET: multihop-linux-x86_64.tar.gz
+
+jobs:
+  build:
+    name: 构建 x86_64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      # 标签和 Cargo.toml 里的版本必须一致，否则发布出去的程序打印的版本号和 Release 对不上
+      - name: 检查标签和 Cargo.toml 的版本一致
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          tag_version="${TAG#v}"
+          tag_version="${tag_version%%-*}"
+          if [ "$cargo_version" != "$tag_version" ]; then
+            echo "::error::标签 $TAG 和 Cargo.toml 里的版本 $cargo_version 不一致，请先改版本号再推标签"
+            exit 1
+          fi
+
+      - name: 安装 Rust 和编译目标
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: 编译 release
+        run: cargo build --release --target x86_64-unknown-linux-gnu
+
+      - name: 打包并生成 sha256
+        run: |
+          tar -czf "$ASSET" -C target/x86_64-unknown-linux-gnu/release multihop
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          cat "$ASSET.sha256"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # 把构建任务生成的 sha256 做成 SHA256SUMS，并再校验一遍
+      - name: 生成 SHA256SUMS
+        working-directory: dist
+        run: |
+          cat "$ASSET.sha256" > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: 写中文发布说明
+        run: |
+          previous=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [ -n "$previous" ]; then
+            changes=$(git log --no-merges --pretty='- %s' "${previous}..${TAG}")
+          else
+            changes=$(git log --no-merges --pretty='- %s' "${TAG}" | head -n 50)
+          fi
+          {
+            echo "## 这个版本做了什么"
+            echo
+            echo "${changes:-- 见提交记录}"
+            echo
+            echo "## 怎么升级"
+            echo
+            echo "**方式一：手动下载替换**"
+            echo
+            echo "1. 停掉正在运行的服务。"
+            echo "2. 下载 \`multihop-linux-x86_64.tar.gz\`，解压得到 \`multihop\`。"
+            echo "3. 用它替换原来的程序文件，数据库文件不用动。"
+            echo "4. 重新启动服务。"
+            echo
+            echo "**方式二：用内置更新（Linux）**"
+            echo
+            echo "- 后台：页头右上角版本号旁点「检查更新」，确认后点「立即更新」，程序会自己下载、校验、替换并重启。后台每天打开时也会自动检查一次，有新版本会弹出提醒。"
+            echo "- 命令行：\`multihop update --check\` 只检查，\`multihop update\` 下载、校验并替换程序（加 \`--yes\` 不询问），替换后重启服务。"
+            echo "- 下载的安装包会用本页的 \`SHA256SUMS\` 校验，校验不通过就不会替换任何文件。旧程序保留为 \`.old\` 文件，下次更新时先删除。"
+            echo "- 设置环境变量 \`MULTIHOP_UPDATE_DISABLE=1\` 可以关闭内置更新（命令不可用，后台也不显示入口和提醒）。"
+            echo
+            echo "## 配置注意事项"
+            echo
+            echo "- 必须设置 \`ADMIN_PASSWORD\`，没设服务不启动；其余配置项（\`MULTIHOP_DB_PATH\`、\`MULTIHOP_BIND\`、\`MULTIHOP_PORT\` 等）和升级前一样，不用改。"
+            echo "- 数据库不需要手动处理，程序启动时会自动迁移旧版数据库；升级前建议先备份 \`multihop.db\`。"
+            echo "- 服务启动时不会联网。只有后台每天自动检查一次、你点「检查更新」或运行 \`multihop update\` 时才访问 GitHub。"
+            echo "- 本版本只提供 Linux x86_64（glibc）的安装包。Windows 可以在后台检查到新版本，但不能自动更新，请自行编译或手动替换。"
+          } > release-notes.md
+
+      - name: 创建或更新 Release
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md $prerelease
+            gh release upload "$TAG" --clobber "dist/$ASSET" dist/SHA256SUMS
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md $prerelease \
+              "dist/$ASSET" dist/SHA256SUMS
+          fi
