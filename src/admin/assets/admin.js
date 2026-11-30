@@ -12,7 +12,8 @@
     if (!box) { return; }
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || 'ok');
-    el.innerHTML = '<span class="toast-icon">' + (kind === 'err' ? '✕' : kind === 'info' ? 'ℹ' : '✓') + '</span><div class="toast-content">' + message + '</div>';
+    var icon = kind === 'err' ? '[ERR]' : kind === 'info' ? '[INFO]' : '[OK]';
+    el.innerHTML = '<span class="toast-icon">' + icon + '</span><div class="toast-content">' + message + '</div>';
     box.appendChild(el);
     setTimeout(function () { el.remove(); }, kind === 'err' ? 8000 : 4000);
   }
@@ -323,7 +324,7 @@
           res.results.forEach(function (r) {
             var item = document.createElement('div');
             item.className = 'result ' + (r.success ? 'ok' : 'fail');
-            item.textContent = (r.success ? '✓ ' : '✗ ') + r.root_domain + (r.success ? ' 已添加' : '：' + r.error);
+            item.textContent = (r.success ? '[OK] ' : '[FAIL] ') + r.root_domain + (r.success ? ' 已添加' : '：' + r.error);
             box.appendChild(item);
           });
           var refresh = document.createElement('button');
@@ -493,7 +494,7 @@
         var item = document.createElement('div');
         item.className = 'result ' + (r.pooled ? 'ok' : (r.status === 'ns_not_switched' ? 'wait' : 'fail'));
         var title = document.createElement('div');
-        title.textContent = (r.pooled ? '✓ ' : '✗ ') + r.root_domain + '：' + r.message;
+        title.textContent = (r.pooled ? '[OK] ' : '[FAIL] ') + r.root_domain + '：' + r.message;
         item.appendChild(title);
         if (r.ns_records && r.ns_records.length) {
           var ns = document.createElement('div');

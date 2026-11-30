@@ -5,6 +5,12 @@ use crate::admin::handlers::{CategoryView, DomainView, UrlView};
 use crate::admin::plugins::{CloudflareConfigView, CloudflareDomainView, MonitorJob};
 use crate::storage::{MonitorCheck, SwitchesRecord};
 
+// Official Tabler assets (vendor)
+pub const TABLER_CSS: &str = include_str!("assets/vendor/tabler/tabler.min.css");
+pub const TABLER_JS: &str = include_str!("assets/vendor/tabler/tabler.min.js");
+pub const TABLER_ICONS_SPRITE: &str = include_str!("assets/vendor/tabler/tabler-icons-sprite.svg");
+
+// Custom admin assets
 pub const ADMIN_CSS: &str = include_str!("assets/admin.css");
 pub const ADMIN_JS: &str = include_str!("assets/admin.js");
 
@@ -24,28 +30,27 @@ pub fn esc(input: &str) -> String {
     out
 }
 
-const MENU: [(&str, &str, &str); 7] = [
-    ("dashboard", "/admin/dashboard", "概览"),
-    ("domains", "/admin/domains", "域名池"),
-    ("urls", "/admin/urls", "短链"),
-    ("categories", "/admin/categories", "分类"),
-    ("switches", "/admin/switches", "全局开关"),
-    ("monitor", "/admin/monitor", "拨测监测"),
-    ("cloudflare", "/admin/cloudflare", "Cloudflare"),
+const MENU: [(&str, &str, &str, &str); 7] = [
+    ("dashboard", "/admin/dashboard", "概览", "layout-dashboard"),
+    ("domains", "/admin/domains", "域名池", "world"),
+    ("urls", "/admin/urls", "短链", "link"),
+    ("categories", "/admin/categories", "分类", "folder"),
+    ("switches", "/admin/switches", "全局开关", "toggle-left"),
+    ("monitor", "/admin/monitor", "拨测监测", "activity"),
+    ("cloudflare", "/admin/cloudflare", "Cloudflare", "cloud"),
 ];
 
 /// The page frame: left menu, title bar, content
 pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
     let mut menu = String::new();
-    for (key, href, label) in MENU {
-        let class = if key == active {
-            " class=\"nav-link active\""
-        } else {
-            " class=\"nav-link\""
-        };
+    for (key, href, label, icon) in MENU {
+        let active_class = if key == active { " active" } else { "" };
         menu.push_str(&format!(
-            "<div class=\"nav-item\"><a href=\"{}\"{}>{}</a></div>",
-            href, class, label
+            "<li class=\"nav-item\"><a class=\"nav-link{}\" href=\"{}\">\
+             <span class=\"nav-link-icon d-md-none d-lg-inline-block\">\
+             <svg class=\"icon\"><use href=\"#icon-{}\"/></svg>\
+             </span><span class=\"nav-link-title\">{}</span></a></li>",
+            active_class, href, icon, label
         ));
     }
     format!(
@@ -55,32 +60,54 @@ pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{title} - 多跳跳转后台</title>
+<link rel="stylesheet" href="/admin/static/tabler.css">
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
 <body data-page="{active}">
-<nav class="navbar">
-<div class="navbar-brand">🔗 多跳跳转</div>
-<div class="navbar-nav">
+<div style="display:none">{icons_sprite}</div>
+<aside class="navbar navbar-vertical navbar-expand-lg navbar-dark">
+<div class="container-fluid">
+<button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar-menu">
+<span class="navbar-toggler-icon"></span>
+</button>
+<h1 class="navbar-brand navbar-brand-autodark">
+<a href="/admin/dashboard">多跳跳转</a>
+</h1>
+<div class="collapse navbar-collapse" id="navbar-menu">
+<ul class="navbar-nav pt-lg-3">
 {menu}
+</ul>
 </div>
 <div class="navbar-footer">
-<form method="post" action="/admin/logout"><button type="submit">🚪 退出登录</button></form>
+<form method="post" action="/admin/logout" style="margin:0">
+<button type="submit" class="btn btn-outline-light w-100">
+<svg class="icon"><use href="#icon-logout"/></svg> 退出登录
+</button>
+</form>
 </div>
-</nav>
-<main>
-<div class="navbar-top">
-<h1>{title}</h1>
-<span class="user">当前账号：{user}</span>
 </div>
+</aside>
 <div class="page-wrapper">
+<div class="page-header d-print-none">
+<div class="container-xl">
+<div class="row g-2 align-items-center">
+<div class="col">
+<h2 class="page-title">{title}</h2>
+</div>
+<div class="col-auto ms-auto">
+<span class="text-muted">当前账号：{user}</span>
+</div>
+</div>
+</div>
+</div>
 <div class="page-body">
 <div class="container-xl">
 {body}
 </div>
 </div>
 </div>
-</main>
-<div id="toasts" aria-live="polite"></div>
+<div id="toasts" aria-live="polite" aria-atomic="true" style="position:fixed;top:1rem;right:1rem;z-index:1050"></div>
+<script src="/admin/static/tabler.js"></script>
 <script src="/admin/static/admin.js"></script>
 </body>
 </html>"##,
@@ -89,12 +116,18 @@ pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
         menu = menu,
         user = esc(user),
         body = body,
+        icons_sprite = TABLER_ICONS_SPRITE,
     )
 }
 
 pub fn login_page(error: Option<&str>) -> String {
     let error_html = match error {
-        Some(e) => format!("<div class=\"alert alert-danger\" role=\"alert\"><span class=\"alert-icon\">✕</span><div class=\"alert-content\">{}</div></div>", esc(e)),
+        Some(e) => format!(
+            "<div class=\"alert alert-danger\" role=\"alert\">\
+             <svg class=\"icon alert-icon\"><use href=\"#icon-alert-circle\"/></svg>\
+             <div class=\"alert-content\">{}</div></div>",
+            esc(e)
+        ),
         None => String::new(),
     };
     format!(
@@ -104,33 +137,39 @@ pub fn login_page(error: Option<&str>) -> String {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>登录 - 多跳跳转后台</title>
+<link rel="stylesheet" href="/admin/static/tabler.css">
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
-<body class="login-page" data-page="login">
-<div class="page-center">
-<div class="card">
+<body data-page="login">
+<div style="display:none">{icons_sprite}</div>
+<div class="page page-center">
+<div class="container container-tight py-4">
+<div class="card card-md">
 <div class="card-body">
-<div class="login-logo">🔗</div>
 <h1 class="login-title">多跳跳转后台</h1>
 <p class="login-subtitle">请登录管理员账号</p>
 {error}
 <form method="post" action="/admin/login" novalidate>
-<div class="form-group">
+<div class="mb-3">
 <label class="form-label">用户名</label>
 <input type="text" name="username" class="form-control" placeholder="admin" required autofocus autocomplete="username">
 </div>
-<div class="form-group">
+<div class="mb-3">
 <label class="form-label">密码</label>
 <input type="password" name="password" class="form-control" placeholder="••••••••" required autocomplete="current-password">
 </div>
-<button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">登录</button>
+<div class="form-footer">
+<button type="submit" class="btn btn-primary w-100">登录</button>
+</div>
 </form>
+</div>
 </div>
 </div>
 </div>
 </body>
 </html>"##,
-        error = error_html
+        error = error_html,
+        icons_sprite = TABLER_ICONS_SPRITE,
     )
 }
 
@@ -187,6 +226,14 @@ fn on_off_badge(on: bool) -> String {
     }
 }
 
+fn check_icon(ok: bool) -> &'static str {
+    if ok {
+        "<svg class=\"icon\" style=\"width: 1em; height: 1em; color: #2d8659;\"><use href=\"#icon-check\"/></svg>"
+    } else {
+        "<svg class=\"icon\" style=\"width: 1em; height: 1em; color: #dc2626;\"><use href=\"#icon-x\"/></svg>"
+    }
+}
+
 /// A timestamp the page script turns into local time
 fn time_cell(ts: Option<i64>) -> String {
     match ts {
@@ -227,8 +274,8 @@ fn short_link_cell(url: &UrlView) -> String {
     html
 }
 
-fn notice_no_entry() -> &'static str {
-    "<div class=\"alert alert-warning\" role=\"alert\"><span class=\"alert-icon\">⚠️</span><div class=\"alert-content\">入口池里还没有域名，短链需要选定一个入口域名。请先到<a href=\"/admin/domains\">域名池</a>添加入口域名。</div></div>"
+fn notice_no_entry() -> String {
+    "<div class=\"alert alert-warning\" role=\"alert\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-circle\"/></svg><div class=\"alert-content\">入口池里还没有域名，短链需要选定一个入口域名。请先到<a href=\"/admin/domains\">域名池</a>添加入口域名。</div></div>".to_string()
 }
 
 // ============================================================================
@@ -254,19 +301,19 @@ pub fn dashboard_body(data: &OverviewData) -> String {
     };
     let mut html = String::new();
     if count("entry") == 0 {
-        html.push_str(notice_no_entry());
+        html.push_str(&notice_no_entry());
     }
     html.push_str("<div class=\"row\">");
     for (pool, label, icon, color) in [
-        ("entry", "入口域名", "🌐", "primary"),
-        ("transit", "中转域名", "🔀", "info"),
-        ("exit", "出口域名", "🏁", "success"),
+        ("entry", "入口域名", "world", "primary"),
+        ("transit", "中转域名", "menu-2", "info"),
+        ("exit", "出口域名", "corner-down-right", "success"),
     ] {
         let n = count(pool);
         let p = pooled(pool);
         html.push_str(&format!(
             "<a href=\"/admin/domains#pool-{pool}\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
-             <div class=\"stat-icon {color}\">{icon}</div>\
+             <div class=\"stat-icon {color}\"><svg class=\"icon\"><use href=\"#icon-{icon}\"/></svg></div>\
              <div class=\"stat-content\">\
              <div class=\"stat-label\">{label}</div>\
              <div class=\"stat-value\">{n}</div>\
@@ -282,7 +329,7 @@ pub fn dashboard_body(data: &OverviewData) -> String {
         ));
     }
     html.push_str(&format!("<a href=\"/admin/urls\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
-                 <div class=\"stat-icon primary\">🔗</div>\
+                 <div class=\"stat-icon primary\"><svg class=\"icon\"><use href=\"#icon-link\"/></svg></div>\
                  <div class=\"stat-content\">\
                  <div class=\"stat-label\">短链</div>\
                  <div class=\"stat-value\">{}</div>\
@@ -290,7 +337,7 @@ pub fn dashboard_body(data: &OverviewData) -> String {
                  </div>\
                  </a>", data.url_count));
     html.push_str(&format!("<a href=\"/admin/categories\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
-                 <div class=\"stat-icon success\">📁</div>\
+                 <div class=\"stat-icon success\"><svg class=\"icon\"><use href=\"#icon-folder\"/></svg></div>\
                  <div class=\"stat-content\">\
                  <div class=\"stat-label\">分类</div>\
                  <div class=\"stat-value\">{}</div>\
@@ -337,9 +384,9 @@ pub fn dashboard_body(data: &OverviewData) -> String {
         "<div class=\"card\"><div class=\"card-header\"><h3>Cloudflare 接入</h3><a href=\"/admin/cloudflare\" class=\"btn btn-sm btn-secondary\">去查看</a></div>\
          <div class=\"card-body\">{}</div></div>",
         if data.cloudflare_ready {
-            "<div class=\"alert alert-success\"><span class=\"alert-icon\">✓</span><div class=\"alert-content\">环境变量已配置完整，可以接入新域名。</div></div>"
+            "<div class=\"alert alert-success\"><svg class=\"icon alert-icon\"><use href=\"#icon-check\"/></svg><div class=\"alert-content\">环境变量已配置完整，可以接入新域名。</div></div>"
         } else {
-            "<div class=\"alert alert-warning\"><span class=\"alert-icon\">⚠️</span><div class=\"alert-content\">环境变量还没有配置完整，暂时不能接入新域名。</div></div>"
+            "<div class=\"alert alert-warning\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-circle\"/></svg><div class=\"alert-content\">环境变量还没有配置完整，暂时不能接入新域名。</div></div>"
         }
     ));
     html
@@ -347,7 +394,7 @@ pub fn dashboard_body(data: &OverviewData) -> String {
 
 fn checks_table(checks: &[MonitorCheck], empty: &str) -> String {
     if checks.is_empty() {
-        return format!("<div class=\"empty\"><div class=\"empty-icon\">📋</div><div class=\"empty-title\">暂无数据</div><div class=\"empty-description\">{}</div></div>", esc(empty));
+        return format!("<div class=\"empty\"><div class=\"empty-icon\"><svg class=\"icon\"><use href=\"#icon-inbox\"/></svg></div><div class=\"empty-title\">暂无数据</div><div class=\"empty-description\">{}</div></div>", esc(empty));
     }
     let mut html = String::from(
         "<table class=\"table table-vcenter table-nowrap\">\
@@ -380,7 +427,7 @@ fn checks_table(checks: &[MonitorCheck], empty: &str) -> String {
 
 pub fn domains_body(domains: &[DomainView]) -> String {
     let mut html = String::from(
-        r##"<div class="alert alert-info"><span class="alert-icon">ℹ️</span><div class="alert-content">新添加的域名先处于「未入池」，不会被抽取。到 <a href="/admin/cloudflare">Cloudflare</a> 页接入 DNS 和证书成功后才会入池。</div></div>
+        r##"<div class="alert alert-info"><svg class="icon alert-icon"><use href="#icon-info-circle"/></svg><div class="alert-content">新添加的域名先处于「未入池」，不会被抽取。到 <a href="/admin/cloudflare">Cloudflare</a> 页接入 DNS 和证书成功后才会入池。</div></div>
 <div class="card">
 <div class="card-header"><h3>添加域名</h3></div>
 <div class="card-body">
@@ -573,7 +620,7 @@ pub fn url_form_body(
 ) -> String {
     let mut html = String::new();
     if entries.is_empty() {
-        html.push_str(notice_no_entry());
+        html.push_str(&notice_no_entry());
     }
     let id_attr = url.map(|u| u.id.to_string()).unwrap_or_default();
     let selected_entry = url.map(|u| u.entry_domain.as_str()).unwrap_or("");
@@ -929,9 +976,9 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
             let records = if d.zone_id.is_some() {
                 format!(
                     "@ {} / * {} / 证书 {} / NS {}",
-                    if d.at_record { "✓" } else { "✗" },
-                    if d.wildcard_record { "✓" } else { "✗" },
-                    if d.cert_configured { "✓" } else { "✗" },
+                    check_icon(d.at_record),
+                    check_icon(d.wildcard_record),
+                    check_icon(d.cert_configured),
                     if d.ns_switched { "已切" } else { "未切" },
                 )
             } else {

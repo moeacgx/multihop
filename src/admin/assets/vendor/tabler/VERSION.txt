@@ -1,0 +1,9 @@
+﻿@tabler/core: 1.7.5
+@tabler/icons: 3.54.0
+
+SHA256 Checksums:
+-----------------
+tabler.min.css: D1708C69E6B07A5A3138B8549BF64E00CD9D18C130B9B2BA2D9E294956F7C564
+tabler.min.js:  F63744AD8E12180089844D0E550C5B3ABD66EDA0E52DEAD2EB31EEF017148E93
+
+Verified against npm registry package.

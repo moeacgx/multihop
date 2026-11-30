@@ -311,6 +311,25 @@ pub async fn cloudflare(State(state): State<AppState>, session: Session) -> Resp
 // Static files (no CDN: the page script and style are part of the binary)
 // ============================================================================
 
+pub async fn static_tabler_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        templates::TABLER_CSS,
+    )
+        .into_response()
+}
+
+pub async fn static_tabler_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        templates::TABLER_JS,
+    )
+        .into_response()
+}
+
 pub async fn static_css() -> Response {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
