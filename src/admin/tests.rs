@@ -1834,6 +1834,94 @@ async fn stats_by_short_link_can_be_filtered_by_category() {
 }
 
 #[tokio::test]
+async fn stats_api_rows_carry_the_short_code_and_the_target_address() {
+    let app = App::new("stats-search-fields").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let created = app.new_url("示例站", "go.entry.com").await.json();
+    let code = created["short_code"].as_str().unwrap().to_string();
+
+    let urls = app.get("/admin/api/stats/urls").await.json();
+    let rows = urls["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    // the two new fields match what the store issued and saved
+    assert_eq!(rows[0]["short_code"], code.as_str());
+    assert_eq!(rows[0]["target_url"], "https://target.example/page");
+    // the fields that were there before keep their names and meaning
+    assert_eq!(rows[0]["id"], created["id"]);
+    assert_eq!(rows[0]["name"], "示例站");
+    assert_eq!(rows[0]["entry_domain"], "go.entry.com");
+    assert_eq!(rows[0]["short_url"], created["short_url"]);
+    assert!(rows[0]["categories"].is_array());
+    assert_eq!(rows[0]["today"]["total"], 0);
+}
+
+#[tokio::test]
+async fn stats_page_has_the_search_box_and_each_row_carries_the_four_searchable_fields() {
+    let app = App::new("stats-search-page").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let created = app.new_url("示例站", "go.entry.com").await.json();
+    let code = created["short_code"].as_str().unwrap().to_string();
+    let page = app.get("/admin/stats").await.text;
+    let expected = [
+        "id=\"stats-search\"".to_string(),
+        "搜索名称、短码、入口或目标网址".to_string(),
+        "id=\"stats-search-clear\"".to_string(),
+        "id=\"stats-count\"".to_string(),
+        "id=\"stats-empty\"".to_string(),
+        "没有匹配的短链".to_string(),
+        "#icon-search".to_string(),
+        "#icon-x".to_string(),
+        "data-name=\"示例站\"".to_string(),
+        format!("data-code=\"{}\"", code),
+        "data-entry=\"".to_string(),
+        "data-target=\"https://target.example/page\"".to_string(),
+    ];
+    for word in expected {
+        assert!(page.contains(&word), "统计页缺少「{}」", word);
+    }
+    // the entry table is small and has no search box of its own
+    assert_eq!(page.matches("type=\"search\"").count(), 1);
+    // nothing to search: no box
+    let empty = App::new("stats-search-none").await;
+    assert!(!empty
+        .get("/admin/stats")
+        .await
+        .text
+        .contains("id=\"stats-search\""));
+}
+
+/// The match function in the page script looks at exactly the four fields the rows carry, and
+/// the keys it reads are the ones the template writes
+#[test]
+fn page_script_search_covers_name_code_entry_and_target() {
+    use super::templates::ADMIN_JS;
+    let template = include_str!("stats_templates.rs");
+    assert!(ADMIN_JS.contains("function statsMatch("));
+    assert!(ADMIN_JS.contains("var STATS_SEARCH_FIELDS = ['name', 'code', 'entry', 'target'];"));
+    for key in ["name", "code", "entry", "target"] {
+        assert!(
+            template.contains(&format!("data-{}=", key)),
+            "模板没有 data-{}",
+            key
+        );
+    }
+    // case-insensitive contains, not equality
+    assert!(ADMIN_JS.contains("toLowerCase()"));
+    assert!(ADMIN_JS.contains("indexOf(q) !== -1"));
+    // the search never asks the server
+    let search = &ADMIN_JS[ADMIN_JS.find("function initStatsSearch").unwrap()..];
+    let search = &search[..search.find("插件管理与插件设置").unwrap()];
+    assert!(!search.contains("fetch(") && !search.contains("api("));
+    // keys: / focuses, Esc clears, neither takes over another field or composition
+    assert!(search.contains("e.key === '/'"));
+    assert!(search.contains("e.key === 'Escape'"));
+    assert!(search.contains("isComposing"));
+    assert!(search.contains("INPUT|TEXTAREA|SELECT"));
+    // the count reads 匹配 X 条 / 共 Y 条
+    assert!(search.contains("'匹配 ' + shown + ' 条 / '"));
+}
+
+#[tokio::test]
 async fn stats_page_shows_empty_states_without_entries_or_links() {
     let app = App::new("stats-empty").await;
     let page = app.get("/admin/stats").await.text;

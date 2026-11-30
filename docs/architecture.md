@@ -122,6 +122,8 @@ DNS 上的记录和证书由 Cloudflare 插件写入。自定义前缀和随机�
 
 后台的统计页 `/admin/stats` 和接口 `/admin/api/stats/entries`、`/admin/api/stats/urls` 由 `src/admin/stats.rs` 里同一个函数生成，页面上的数字就是接口返回的数字。页面脚本在 `assets/admin.js` 的 `initStats`。
 
+短链表的搜索也在这个脚本里（`initStatsSearch`，匹配函数是 `statsMatch`），全部在浏览器里过滤，不请求接口。按短链接口每行除了 `id`、`name`、`entry_domain`、`short_url`、`categories` 和四个时段的计数，还带 `short_code` 和 `target_url`（目标网址）；页面上每一行把名称、短码、入口地址、目标网址写在 `data-name`、`data-code`、`data-entry`、`data-target` 里，搜索只看这四项。
+
 ## 插件运行时
 
 主程序启动时，`src/runtime.rs` 一定启动两个插件的定时任务。每一轮开始前先读当前的启用状态和配置（后台设置优先，其次环境变量）：插件被后台停用，或缺必要的配置，就跳过这一轮，日志里用中文写明原因。在后台改配置或启停，不用重启，下一轮就生效。配置的保存、校验和密钥不回显的规则见 `docs/plugins/cloudflare.md` 和 `docs/plugins/monitor.md`，管理页是 `/admin/plugins`。

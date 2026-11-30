@@ -782,12 +782,86 @@
       rows.forEach(function (r) { body.appendChild(r); });
     }
     buttons.forEach(function (b) { b.addEventListener('click', function () { setMode(b.dataset.mode); }); });
+    var search = $('#stats-search');
+    if (search) { initStatsSearch(search); }
     var filter = $('#stats-category');
     if (filter) {
       filter.addEventListener('change', function () {
-        location.href = '/admin/stats' + (filter.value ? '?category=' + encodeURIComponent(filter.value) : '');
+        var params = [];
+        if (filter.value) { params.push('category=' + encodeURIComponent(filter.value)); }
+        if (search && search.value.trim() !== '') { params.push('q=' + encodeURIComponent(search.value)); }
+        location.href = '/admin/stats' + (params.length ? '?' + params.join('&') : '');
       });
     }
+  }
+
+  // ---------- 浏览统计页：搜索短链 ----------
+  // 短链表每一行用 data-name / data-code / data-entry / data-target 带着名称、短码、入口地址、目标网址的原文，搜索只在这四个字段里找。
+  var STATS_SEARCH_FIELDS = ['name', 'code', 'entry', 'target'];
+
+  // 不区分大小写的包含匹配，空查询匹配所有行。fields 可以是一行的 dataset，也可以是普通对象。
+  function statsMatch(fields, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) { return true; }
+    return STATS_SEARCH_FIELDS.some(function (key) {
+      return String(fields[key] || '').toLowerCase().indexOf(q) !== -1;
+    });
+  }
+
+  function initStatsSearch(input) {
+    var clear = $('#stats-search-clear');
+    var count = $('#stats-count');
+    var empty = $('#stats-empty');
+    var wrap = $('#stats-urls .table-wrap');
+    var rows = $$('#stats-urls tbody tr');
+    function apply() {
+      var shown = 0;
+      rows.forEach(function (row) {
+        var ok = statsMatch(row.dataset, input.value);
+        row.hidden = !ok;
+        if (ok) { shown += 1; }
+      });
+      if (clear) { clear.hidden = input.value === ''; }
+      if (count) {
+        count.textContent = (input.value.trim() === '' ? '' : '匹配 ' + shown + ' 条 / ') + '共 ' + rows.length + ' 条，按近 30 天倒序';
+      }
+      if (wrap) { wrap.hidden = shown === 0; }
+      if (empty) { empty.hidden = shown !== 0; }
+    }
+    function reset() {
+      input.value = '';
+      apply();
+    }
+    // 换分类会重新载入页面，搜索词跟在地址的 q 参数里带过来
+    try {
+      var carried = new URLSearchParams(location.search).get('q');
+      if (carried) { input.value = carried; }
+    } catch (e) { /* 忽略 */ }
+    input.addEventListener('input', apply);
+    if (clear) {
+      clear.addEventListener('click', function () {
+        reset();
+        input.focus();
+      });
+    }
+    // / 聚焦搜索框，Esc 清空。别的输入框、下拉框、模态框有焦点时不抢键盘；输入法组字时的按键也不处理；在搜索框里 / 就是普通字符。
+    document.addEventListener('keydown', function (e) {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.keyCode === 229) { return; }
+      if ($('.modal.show')) { return; }
+      var t = e.target;
+      var inSearch = t === input;
+      var inOther = !inSearch && t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+      if (inOther) { return; }
+      if (e.key === '/' && !inSearch) {
+        e.preventDefault();
+        input.focus();
+        input.select();
+      } else if (e.key === 'Escape' && input.value !== '') {
+        e.preventDefault();
+        reset();
+      }
+    });
+    apply();
   }
 
   // ---------- 插件管理与插件设置（这一段的函数名都带 plugin 前缀） ----------
