@@ -346,8 +346,8 @@ pub async fn cloudflare(State(state): State<AppState>, session: Session) -> Resp
         let overview = cloudflare_overview(core)?;
         Ok(format!(
             "{}{}{}",
-            crate::admin::plugin_templates::flexible_notice(),
             settings_html(core, "cloudflare"),
+            crate::admin::plugin_templates::flexible_notice(),
             templates::cloudflare_body(&overview.config, &overview.domains)
         ))
     })

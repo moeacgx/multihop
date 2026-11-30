@@ -14,8 +14,8 @@ fn plugin_icon(name: &str) -> &'static str {
 
 fn plugin_href(name: &str) -> &'static str {
     match name {
-        "cloudflare" => "/admin/cloudflare",
-        _ => "/admin/monitor",
+        "cloudflare" => "/admin/cloudflare#plugin-settings",
+        _ => "/admin/monitor#plugin-settings",
     }
 }
 
@@ -142,14 +142,26 @@ fn field_html(f: &FieldView) -> String {
 }
 
 /// The note on top of the Cloudflare page: the SSL mode is flexible, so the origin needs port 80
-/// and no certificate.
+/// and no certificate. One small line; the full text opens on click.
 pub fn flexible_notice() -> String {
-    r##"<div class="alert alert-info"><svg class="icon alert-icon"><use href="#icon-info-circle"/></svg><div class="alert-content"><strong>灵活模式，不需要源站证书：</strong>访客到 Cloudflare 是 HTTPS，Cloudflare 到你的服务器是 HTTP，所以不用在服务器上放证书。Cloudflare 用 HTTP 的 80 端口回源，本程序默认监听 3000，所以要让服务器的 80 端口转到本程序：用 nginx 或 Caddy 反代，或把 <code>MULTIHOP_PORT</code> 设成 80。另外要注意：回源这一段没有加密。</div></div>"##
+    r##"<div class="note-line" id="cf-note" data-collapse data-open="false"><div class="note-line-head"><svg class="icon"><use href="#icon-info-circle"/></svg><span class="note-line-text"><strong>灵活模式，不需要源站证书。</strong>Cloudflare 用 HTTP 的 80 端口回源。</span><button type="button" class="note-line-btn" data-collapse-toggle aria-expanded="false" aria-controls="cf-note-body" data-label-closed="详细说明" data-label-open="收起说明"><span data-collapse-label>详细说明</span><svg class="icon collapse-chevron"><use href="#icon-chevron-down"/></svg></button></div><div class="collapse-body" id="cf-note-body"><div class="collapse-inner"><p class="note-line-more">访客到 Cloudflare 是 HTTPS，Cloudflare 到你的服务器是 HTTP，所以不用在服务器上放证书。Cloudflare 用 HTTP 的 80 端口回源，本程序默认监听 3000，所以要让服务器的 80 端口转到本程序：用 nginx 或 Caddy 反代，或把 <code>MULTIHOP_PORT</code> 设成 80。另外要注意：回源这一段没有加密。</p></div></div></div>"##
         .to_string()
 }
 
-/// The settings card of one plugin page: status, one box per setting, save, and for Cloudflare
-/// the connection test
+/// The hint on the folded title row. Only a plugin that is off or short of settings has one, so
+/// the owner sees at a glance that something has to be filled in.
+fn settings_hint(card: &PluginCard) -> &'static str {
+    match card.status.as_str() {
+        "ready" => "",
+        "disabled" => "插件已停用，不会运行，点这里查看设置",
+        _ => "缺少配置，点这里填写",
+    }
+}
+
+/// The settings card of one plugin page. It is folded by default: one title row with the status
+/// badge, and the form (one box per setting, save, and for Cloudflare the connection test) opens
+/// on a click on the row. The folded state is kept in the browser under
+/// `multihop:collapsed:<plugin>-settings`.
 pub fn settings_card(card: &PluginCard, fields: &[FieldView]) -> String {
     let mut boxes = String::new();
     for f in fields {
@@ -160,9 +172,20 @@ pub fn settings_card(card: &PluginCard, fields: &[FieldView]) -> String {
     } else {
         ""
     };
+    let hint = settings_hint(card);
+    let hint_html = if hint.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r##"<span class="settings-toggle-hint" data-role="settings-hint">{}</span>"##,
+            hint
+        )
+    };
     format!(
-        r##"<div class="card" id="plugin-settings" data-plugin="{name}"><div class="card-header"><h3 class="card-title">设置</h3><div class="card-actions">{badge}</div></div><div class="card-body"><form id="plugin-form" data-plugin="{name}" novalidate>{boxes}<div class="plugin-form-actions"><button type="submit" class="btn btn-primary"><svg class="icon"><use href="#icon-device-floppy"/></svg>保存设置</button>{verify}</div><div id="plugin-verify-result" class="plugin-verify" role="status"></div></form><p class="sub mt-3">来源说明：「后台设置」是在这里保存的值，「环境变量」是服务启动时带的值。清除后台设置后，插件改读环境变量。保存后不用重启，下一轮就用新值。密钥保存后只显示末 4 位。</p></div></div>"##,
+        r##"<div class="card settings-card" id="plugin-settings" data-plugin="{name}" data-status="{status}" data-collapse data-collapse-key="{name}-settings" data-open="false"><button type="button" class="settings-toggle" id="plugin-settings-toggle" data-collapse-toggle aria-expanded="false" aria-controls="plugin-settings-body" data-label-closed="展开设置" data-label-open="收起设置"><span class="settings-toggle-icon"><svg class="icon"><use href="#icon-settings"/></svg></span><span class="settings-toggle-text"><span class="settings-toggle-title">插件设置</span>{hint}</span><span class="settings-toggle-badge">{badge}</span><span class="settings-toggle-action"><span data-collapse-label>展开设置</span><svg class="icon collapse-chevron"><use href="#icon-chevron-down"/></svg></span></button><div class="collapse-body" id="plugin-settings-body"><div class="collapse-inner"><div class="card-body"><form id="plugin-form" data-plugin="{name}" novalidate>{boxes}<div class="plugin-form-actions"><button type="submit" class="btn btn-primary"><svg class="icon"><use href="#icon-device-floppy"/></svg>保存设置</button>{verify}</div><div id="plugin-verify-result" class="plugin-verify" role="status"></div></form><p class="sub mt-3">来源说明：「后台设置」是在这里保存的值，「环境变量」是服务启动时带的值。清除后台设置后，插件改读环境变量。保存后不用重启，下一轮就用新值。密钥保存后只显示末 4 位。</p></div></div></div></div>"##,
         name = esc(&card.name),
+        status = esc(&card.status),
+        hint = hint_html,
         badge = status_badge(card),
         boxes = boxes,
         verify = verify,

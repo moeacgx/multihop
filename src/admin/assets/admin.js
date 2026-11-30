@@ -711,7 +711,8 @@
   // ---------- Cloudflare 页 ----------
   function cloudflareAdd(list, button) {
     if ($('#cf-card').dataset.ready !== 'true') {
-      toast('Cloudflare 的配置还没有填完整，请先在上方「设置」里补齐，保存后不用重启', 'err');
+      toast('Cloudflare 的配置还没有填完整，已为你展开「插件设置」，补齐后保存，不用重启', 'err');
+      expandSettings();
       return;
     }
     askConfirm({
@@ -1019,7 +1020,58 @@
     });
   }
 
+  // ---------- 折叠区块（插件设置、页面说明） ----------
+  // 状态记在浏览器里：multihop:collapsed:<名字>，1 是收起，0 是展开；没有记录就用页面上的默认值
+  var COLLAPSE_PREFIX = 'multihop:collapsed:';
+  function collapseStored(key) {
+    try { return window.localStorage.getItem(COLLAPSE_PREFIX + key); } catch (e) { return null; }
+  }
+  function collapseStore(key, open) {
+    try { window.localStorage.setItem(COLLAPSE_PREFIX + key, open ? '0' : '1'); } catch (e) { /* 隐私模式下不记也不影响使用 */ }
+  }
+  function collapseSet(box, open) {
+    box.dataset.open = open ? 'true' : 'false';
+    var toggle = $('[data-collapse-toggle]', box);
+    if (!toggle) { return; }
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    var label = $('[data-collapse-label]', toggle);
+    var text = open ? toggle.dataset.labelOpen : toggle.dataset.labelClosed;
+    if (label && text) { label.textContent = text; }
+  }
+  function initCollapse(box) {
+    var key = box.dataset.collapseKey;
+    var stored = key ? collapseStored(key) : null;
+    var open = stored === '0' ? true : stored === '1' ? false : box.dataset.open === 'true';
+    box.classList.add('no-anim');
+    collapseSet(box, open);
+    // 摆好位置之后的下一帧再放开过渡，这样刷新时不会看到展开或收起的动画
+    window.requestAnimationFrame(function () {
+      window.requestAnimationFrame(function () { box.classList.remove('no-anim'); });
+    });
+    var toggle = $('[data-collapse-toggle]', box);
+    if (!toggle) { return; }
+    toggle.addEventListener('click', function () {
+      var next = box.dataset.open !== 'true';
+      collapseSet(box, next);
+      if (key) { collapseStore(key, next); }
+    });
+  }
+  function expandSettings() {
+    var box = $('#plugin-settings');
+    if (!box) { return; }
+    collapseSet(box, true);
+    var field = $('#plugin-form input', box);
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (field) { window.setTimeout(function () { field.focus({ preventScroll: true }); }, 300); }
+  }
+
   // ---------- 启动 ----------
+  $$('[data-collapse]').forEach(initCollapse);
+  // 从插件管理页点「设置」进来：带 #plugin-settings，直接展开（不改记住的状态）
+  if (window.location.hash === '#plugin-settings') {
+    var settingsBox = $('#plugin-settings');
+    if (settingsBox) { collapseSet(settingsBox, true); settingsBox.scrollIntoView(); }
+  }
   var inits = {
     domains: initDomains,
     urls: initUrls,

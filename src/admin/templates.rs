@@ -855,33 +855,36 @@ pub fn monitor_body(
     log: &[MonitorCheck],
 ) -> String {
     let mut html = String::new();
-    html.push_str(&format!(
+    // the settings summary goes to the bottom: the check button and the results come first
+    let config_card = format!(
         "<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">配置</h3></div><div class=\"card-body\"><dl class=\"info-list\">\
          <dt>监测服务</dt><dd>拨测官方接口（HTTP、污染、劫持三项探测）</dd>\
-         <dt>接口密钥</dt><dd>{key}　<span class=\"sub\">在上方「设置」里填写，或用环境变量 BOCE_API_KEY；密钥保存后只显示末 4 位</span></dd>\
+         <dt>接口密钥</dt><dd>{key}　<span class=\"sub\">在页面顶部的「插件设置」里填写，或用环境变量 BOCE_API_KEY；密钥保存后只显示末 4 位</span></dd>\
          <dt>探测范围</dt><dd>三个池里的根域名。前缀跟随根域名的颜色。</dd>\
          <dt>颜色规则</dt><dd>不到三分之二的省打不开：正常；达到三分之二但不是全部：黄色，建议处理；全部打不开：红色，立即处理。</dd>\
-         <dt>对调度的影响</dt><dd>只上报颜色和原因，不会拨动调度开关。能不能抽取由<a href=\"/admin/switches\">调度开关</a>决定。</dd></dl>{missing}</div></div>",
+         <dt>对调度的影响</dt><dd>只上报颜色和原因，不会拨动调度开关。能不能抽取由<a href=\"/admin/switches\">调度开关</a>决定。</dd></dl></div></div>",
         key = if key_configured {
             "<span class=\"badge bg-success-lt\">已配置</span>"
         } else {
             "<span class=\"badge bg-danger-lt\">未配置</span>"
         },
-        missing = if key_configured {
-            ""
-        } else {
-            "<div class=\"alert alert-warning mt-3\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-triangle\"/></svg><div class=\"alert-content\">还没有配置接口密钥，现在不能检测。请先在上方「设置」里填写密钥，保存后马上可以检测，不用重启。</div></div>"
-        },
-    ));
+    );
+    // next to the button: without a key there is nothing to run
+    let missing_alert = if key_configured {
+        ""
+    } else {
+        "<div class=\"alert alert-warning\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-triangle\"/></svg><div class=\"alert-content\">还没有配置接口密钥，现在不能检测。请点开页面顶部的「插件设置」填写密钥，保存后马上可以检测，不用重启。</div></div>"
+    };
 
     let running = job.running;
     html.push_str(&format!(
-        "<div class=\"card\" id=\"monitor-run\" data-running=\"{running}\" data-configured=\"{configured}\"><div class=\"card-header\"><h3 class=\"card-title\">手动检测</h3></div><div class=\"card-body\">\
+        "<div class=\"card\" id=\"monitor-run\" data-running=\"{running}\" data-configured=\"{configured}\"><div class=\"card-header\"><h3 class=\"card-title\">手动检测</h3></div><div class=\"card-body\">{missing_alert}\
          <div class=\"page-toolbar mb-3\"><label class=\"page-toolbar-label\">检测范围：</label><select id=\"run-pool\" class=\"form-select\" style=\"width:auto;max-width:200px\"><option value=\"all\">全部域名池</option><option value=\"entry\">入口池</option><option value=\"transit\">中转池</option><option value=\"exit\">出口池</option></select>\
          <button type=\"button\" class=\"btn btn-primary\" data-action=\"run-monitor\"><svg class=\"icon\"><use href=\"#icon-player-play\"/></svg>立即检测一次</button></div>\
          <div id=\"run-status\" class=\"sub mb-2\">{status}</div><div class=\"progress\"><div class=\"progress-bar\" id=\"run-bar\"></div></div>\
          <div class=\"sub mt-2\">每个域名要等探测结果，可能需要几十秒到两分钟。检测在后台进行，可以离开这个页面。接口失败的域名保持原来的颜色。</div></div></div>",
         running = running,
+        missing_alert = missing_alert,
         configured = key_configured,
         status = if running { "检测进行中…" } else { "当前没有检测在运行。" },
     ));
@@ -930,6 +933,7 @@ pub fn monitor_body(
         html.push_str("</tbody></table></div>");
     }
     html.push_str("</div>");
+    html.push_str(&config_card);
     html
 }
 
@@ -957,10 +961,11 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
                 .unwrap_or_default(),
         ));
     }
-    html.push_str(&format!(
+    // the status table comes first; the summary of the settings goes to the bottom
+    let config_card = format!(
         "<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">配置</h3></div><div class=\"card-body\"><dl class=\"info-list\">{vars}\
          <dt>解析记录类型</dt><dd>{rtype}</dd></dl>{problems}\
-         <p class=\"sub mt-3\">配置在上方「设置」里改：后台设置优先，其次是环境变量；令牌保存后只显示末 4 位，保存后不用重启。</p></div></div>",
+         <p class=\"sub mt-3\">配置在页面顶部的「插件设置」里改：后台设置优先，其次是环境变量；令牌保存后只显示末 4 位，保存后不用重启。</p></div></div>",
         vars = vars,
         rtype = config
             .record_type
@@ -980,11 +985,11 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
                     .join("<br>")
             )
         },
-    ));
+    );
 
-    html.push_str(
+    let flow = String::from(
         "<div class=\"alert alert-info\"><svg class=\"icon alert-icon\"><use href=\"#icon-info-circle\"/></svg><div class=\"alert-content\"><strong>接入流程：</strong>写入被代理的 <code>@</code> 和 <code>*</code> 记录，把 SSL 设为灵活（flexible）并读回确认，再确认边缘证书。\
-         DNS、SSL 模式和边缘证书都成功，根域名才会入池。账号里没有这个 Zone 时会自动创建，并在下表显示要切换的 NS；切换 NS 要到域名注册商处手动完成，不能靠接口。NS 生效后再点一次「接入」即可补完。</div></div>",
+         DNS、SSL 模式和边缘证书都成功，根域名才会入池。账号里没有这个 Zone 时会自动创建，并在上方状态表显示要切换的 NS；切换 NS 要到域名注册商处手动完成，不能靠接口。NS 生效后再点一次「接入」即可补完。</div></div>",
     );
 
     html.push_str(&format!(
@@ -1058,5 +1063,8 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
         }
         html.push_str("</tbody></table></div></div>");
     }
+    html.push_str("<div id=\"cf-result\" class=\"cf-result\" aria-live=\"polite\"></div>");
+    html.push_str(&flow);
+    html.push_str(&config_card);
     html
 }
