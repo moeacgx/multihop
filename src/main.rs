@@ -4,6 +4,7 @@ mod page;
 mod plugins;
 mod runtime;
 mod server;
+mod stats;
 mod storage;
 
 use std::env;
@@ -43,6 +44,10 @@ async fn main() {
         .expect("无法对管理员密码做哈希");
     let auth = admin::AdminAuth::new(Some(credentials));
     tracing::info!("管理员账号：{}", admin_username);
+    tracing::info!(
+        "浏览统计按 {} 切分日期（MULTIHOP_TZ_OFFSET_HOURS）",
+        stats::tz_label(stats::tz_offset_hours())
+    );
 
     // 插件：核心拿着插件宿主，定时任务把结果报给核心。缺密钥的插件不启动，日志里写明。
     // 后台操作和定时任务共用这一个核心，拨测、Cloudflare 的手动操作用的就是定时任务那份插件实例
@@ -73,7 +78,13 @@ async fn main() {
         .expect("无法监听端口");
     tracing::info!("服务已启动：http://{}（后台在 /admin/login）", addr);
 
-    axum::serve(listener, app).await.expect("服务异常退出");
+    // the peer address is what visitors are told apart by when no CF-Connecting-IP arrives
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .expect("服务异常退出");
 }
 #[cfg(test)]
 mod tests {

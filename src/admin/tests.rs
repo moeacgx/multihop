@@ -234,12 +234,13 @@ fn assert_chinese_error(reply: &Reply, status: StatusCode, needle: &str) {
 // Entry, login, pages
 // ---------------------------------------------------------------------------
 
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     ("/admin/dashboard", "概览"),
     ("/admin/domains", "域名池"),
     ("/admin/urls", "短链"),
     ("/admin/urls/new", "新建短链"),
     ("/admin/categories", "分类"),
+    ("/admin/stats", "浏览统计"),
     ("/admin/switches", "全局开关"),
     ("/admin/monitor", "拨测监测"),
     ("/admin/cloudflare", "Cloudflare"),
@@ -1666,4 +1667,257 @@ async fn overview_counts_domains_urls_and_categories() {
     }
     assert!(page.contains("<div class=\"stat-value\">2</div>"));
     assert!(page.contains("<div class=\"stat-value\">1</div>"));
+}
+
+// ---------------------------------------------------------------------------
+// Visit statistics
+// ---------------------------------------------------------------------------
+
+use crate::stats::DayRanges;
+use crate::storage::{VisitKind, VisitRecord};
+
+/// Put visits of today straight into the storage: `human` people (each a different visitor)
+/// and `bot` crawlers, all at the entry root domain `entry.com`
+fn seed_visits(app: &App, url_id: i64, human: usize, bot: usize) {
+    let day = DayRanges::now().today;
+    let mut core = app.core.lock().unwrap();
+    for i in 0..human {
+        let visitor = format!("{:016x}", i + url_id as usize * 1000);
+        core.storage_mut()
+            .record_visit(&VisitRecord {
+                url_id,
+                entry_root: "entry.com",
+                day: &day,
+                kind: VisitKind::Human,
+                visitor: Some(&visitor),
+            })
+            .unwrap();
+    }
+    for _ in 0..bot {
+        core.storage_mut()
+            .record_visit(&VisitRecord {
+                url_id,
+                entry_root: "entry.com",
+                day: &day,
+                kind: VisitKind::Bot,
+                visitor: None,
+            })
+            .unwrap();
+    }
+}
+
+/// An entry, three short links (the third never visited) and some visits
+async fn app_with_visits(name: &str) -> (App, i64, i64, i64) {
+    let app = App::new(name).await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let a = app.new_url("示例站", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    let b = app.new_url("代码仓库", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    let c = app.new_url("没人看", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    seed_visits(&app, a, 3, 2);
+    seed_visits(&app, b, 1, 1);
+    (app, a, b, c)
+}
+
+#[tokio::test]
+async fn stats_page_renders_both_tables_and_the_total_row() {
+    let (app, _, _, _) = app_with_visits("stats-page").await;
+    let reply = app.get("/admin/stats").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let page = reply.text;
+    for word in [
+        "浏览统计",
+        "按入口域名",
+        "按短链",
+        "id=\"stats-entries\"",
+        "id=\"stats-urls\"",
+        "go.entry.com",
+        "示例站",
+        "代码仓库",
+        "没人看",
+        "<tfoot>",
+        "合计",
+        "今日",
+        "昨天",
+        "近 7 天",
+        "近 30 天",
+        "都包含今天",
+        "User-Agent 识别",
+        "分类筛选",
+        "真人",
+        "蜘蛛",
+    ] {
+        assert!(page.contains(word), "统计页缺少「{}」", word);
+    }
+    // the page is in the menu and highlighted
+    assert!(page.contains("href=\"/admin/stats\""));
+    assert!(page.contains("aside-link active"));
+    assert!(page.contains("data-page=\"stats\""));
+    // the script is in admin.js, not in the page
+    assert!(!page.contains("<script>"));
+}
+
+#[tokio::test]
+async fn stats_api_counts_each_entry_and_each_short_link_with_real_numbers() {
+    let (app, _, _, _) = app_with_visits("stats-api").await;
+    let entries = app.get("/admin/api/stats/entries").await.json();
+    let rows = entries["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["entry_domain"], "go.entry.com");
+    assert_eq!(rows[0]["today"]["total"], 7);
+    assert_eq!(rows[0]["today"]["human"], 4);
+    assert_eq!(rows[0]["today"]["bot"], 3);
+    assert_eq!(rows[0]["yesterday"]["total"], 0);
+    assert_eq!(rows[0]["last_7_days"]["total"], 7);
+    assert_eq!(rows[0]["last_30_days"]["total"], 7);
+    assert_eq!(entries["total"]["today"]["total"], 7);
+    assert_eq!(entries["total"]["today"]["visitors"], 4);
+    assert_eq!(entries["timezone"], "UTC+8");
+
+    let urls = app.get("/admin/api/stats/urls").await.json();
+    let rows = urls["rows"].as_array().unwrap();
+    // the link nobody opened is a row too, with zeros, and sorts last
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "示例站");
+    assert_eq!(rows[0]["today"]["human"], 3);
+    assert_eq!(rows[0]["today"]["bot"], 2);
+    assert_eq!(rows[0]["today"]["total"], 5);
+    assert_eq!(rows[0]["today"]["visitors"], 3);
+    assert_eq!(rows[0]["last_30_days"]["total"], 5);
+    assert_eq!(rows[1]["name"], "代码仓库");
+    assert_eq!(rows[1]["today"]["total"], 2);
+    assert_eq!(rows[2]["name"], "没人看");
+    for period in ["today", "yesterday", "last_7_days", "last_30_days"] {
+        assert_eq!(rows[2][period]["total"], 0, "{}", period);
+    }
+}
+
+#[tokio::test]
+async fn stats_by_short_link_can_be_filtered_by_category() {
+    let (app, a, _, _) = app_with_visits("stats-category").await;
+    let category = app
+        .post("/admin/api/categories", json!({ "name": "分类一" }))
+        .await
+        .json()["id"]
+        .as_i64()
+        .unwrap();
+    let put = app
+        .post(
+            &format!("/admin/api/urls/{}/categories", a),
+            json!({ "category_id": category }),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.text);
+
+    let urls = app
+        .get(&format!("/admin/api/stats/urls?category={}", category))
+        .await
+        .json();
+    let rows = urls["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "示例站");
+
+    let page = app
+        .get(&format!("/admin/stats?category={}", category))
+        .await
+        .text;
+    assert!(page.contains("示例站"));
+    assert!(!page.contains("代码仓库"));
+    assert!(page.contains("selected"));
+    // the entry table does not depend on the filter
+    assert!(page.contains("合计"));
+}
+
+#[tokio::test]
+async fn stats_page_shows_empty_states_without_entries_or_links() {
+    let app = App::new("stats-empty").await;
+    let page = app.get("/admin/stats").await.text;
+    assert!(page.contains("还没有入口域名"));
+    assert!(page.contains("还没有短链"));
+    assert!(page.contains("empty-state"));
+    assert!(!page.contains("<tfoot>"));
+
+    // an entry and a link without visits: tables with zeros, and a hint that nothing came yet
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    app.new_url("静悄悄", "go.entry.com").await;
+    let page = app.get("/admin/stats").await.text;
+    assert!(page.contains("近 30 天还没有有效访问"));
+    assert!(page.contains("静悄悄"));
+    assert!(page.contains("<tfoot>"));
+}
+
+#[tokio::test]
+async fn overview_has_a_todays_visits_card_that_leads_to_the_stats_page() {
+    let (app, _, _, _) = app_with_visits("stats-overview").await;
+    let page = app.get("/admin/dashboard").await.text;
+    assert!(page.contains("今日浏览"));
+    assert!(page.contains("href=\"/admin/stats\" class=\"stat-card"));
+    // the main number is people, the hint gives the total and the crawlers
+    assert!(page.contains("4<small>真人</small>"), "{}", page);
+    assert!(page.contains("总 7 · 蜘蛛 3"));
+}
+
+#[tokio::test]
+async fn short_link_list_has_a_people_today_and_last_7_days_column() {
+    let (app, _, _, _) = app_with_visits("stats-urls-column").await;
+    let page = app.get("/admin/urls").await.text;
+    assert!(page.contains("今日真人 / 近 7 天真人"));
+    assert!(page.contains(">3 / 3<"), "示例站应是 3 / 3");
+    assert!(page.contains(">1 / 1<"), "代码仓库应是 1 / 1");
+    assert!(page.contains(">0 / 0<"), "没人看应是 0 / 0");
+}
+
+#[tokio::test]
+async fn stats_api_needs_a_login() {
+    let app = App::logged_out("stats-auth");
+    for uri in ["/admin/api/stats/entries", "/admin/api/stats/urls"] {
+        let reply = app.send(Method::GET, uri, None, false).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", uri);
+    }
+}
+
+/// Every icon the templates and the page script name has to be in the sprite, or it shows as an
+/// empty square
+#[tokio::test]
+async fn every_icon_used_by_the_admin_is_in_the_sprite() {
+    use super::templates::{ADMIN_JS, TABLER_ICONS_SPRITE};
+
+    fn icon_names(text: &str) -> Vec<String> {
+        text.split("#icon-")
+            .skip(1)
+            .map(|rest| {
+                rest.chars()
+                    .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+                    .collect::<String>()
+            })
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    let (app, _, _, _) = app_with_visits("stats-icons").await;
+    let mut names = icon_names(ADMIN_JS);
+    names.extend(icon_names(include_str!("templates.rs")));
+    names.extend(icon_names(include_str!("stats_templates.rs")));
+    for (uri, _) in PAGES {
+        names.extend(icon_names(&app.get(uri).await.text));
+    }
+    names.sort();
+    names.dedup();
+    assert!(
+        names.contains(&"chart-bar".to_string()),
+        "菜单图标应该出现在页面里"
+    );
+    assert!(names.contains(&"eye".to_string()));
+    for name in names {
+        assert!(
+            TABLER_ICONS_SPRITE.contains(&format!("id=\"icon-{}\"", name)),
+            "sprite 里没有图标 {}",
+            name
+        );
+    }
 }

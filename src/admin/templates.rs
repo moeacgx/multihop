@@ -1,9 +1,11 @@
 //! Server-rendered HTML of the admin pages. All text is Chinese. Every value that comes from
 //! the database or the request goes through `esc` before it reaches the page.
 
+use std::collections::HashMap;
+
 use crate::admin::handlers::{CategoryView, DomainView, UrlView};
 use crate::admin::plugins::{CloudflareConfigView, CloudflareDomainView, MonitorJob};
-use crate::storage::{MonitorCheck, SwitchesRecord};
+use crate::storage::{Bucket, MonitorCheck, SwitchesRecord};
 
 // Official Tabler assets (vendor)
 pub const TABLER_CSS: &str = include_str!("assets/vendor/tabler/tabler.min.css");
@@ -30,11 +32,12 @@ pub fn esc(input: &str) -> String {
     out
 }
 
-const MENU: [(&str, &str, &str, &str); 7] = [
+const MENU: [(&str, &str, &str, &str); 8] = [
     ("dashboard", "/admin/dashboard", "概览", "layout-dashboard"),
     ("domains", "/admin/domains", "域名池", "world"),
     ("urls", "/admin/urls", "短链", "link"),
     ("categories", "/admin/categories", "分类", "folder"),
+    ("stats", "/admin/stats", "浏览统计", "chart-bar"),
     ("switches", "/admin/switches", "全局开关", "toggle-left"),
     ("monitor", "/admin/monitor", "拨测监测", "radar"),
     (
@@ -288,6 +291,8 @@ pub struct OverviewData<'a> {
     pub switches: &'a SwitchesRecord,
     pub checks: &'a [MonitorCheck],
     pub cloudflare_ready: bool,
+    pub visits_today: Bucket,
+    pub visits_yesterday: Bucket,
 }
 
 pub fn dashboard_body(data: &OverviewData) -> String {
@@ -332,6 +337,16 @@ pub fn dashboard_body(data: &OverviewData) -> String {
     html.push_str(&format!(
         "<a href=\"/admin/categories\" class=\"stat-card\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-folder\"/></svg>分类</div><div class=\"stat-value\">{}</div><div class=\"stat-hint\">全部分类</div></a>",
         data.category_count
+    ));
+    // 今日浏览：主数字是真人，点进去看统计页
+    let (today, yesterday) = (&data.visits_today, &data.visits_yesterday);
+    html.push_str(&format!(
+        "<a href=\"/admin/stats\" class=\"stat-card stat-card-wide\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-eye\"/></svg>今日浏览</div><div class=\"stat-value\">{}<small>真人</small></div><div class=\"stat-hint\">总 {} · 蜘蛛 {}</div><div class=\"stat-hint\">昨日真人 {} · 总 {}</div></a>",
+        today.human,
+        today.total(),
+        today.bot,
+        yesterday.human,
+        yesterday.total()
     ));
     html.push_str("</div></div>");
 
@@ -490,7 +505,13 @@ pub fn domains_body(domains: &[DomainView]) -> String {
 // Short links
 // ============================================================================
 
-pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<i64>) -> String {
+/// `visits` holds, per short link, the people of today and of the last 7 days
+pub fn urls_body(
+    urls: &[UrlView],
+    categories: &[CategoryView],
+    current: Option<i64>,
+    visits: &HashMap<i64, (i64, i64)>,
+) -> String {
     let mut options = format!(
         "<option value=\"\"{}>全部分类</option>",
         if current.is_none() { " selected" } else { "" }
@@ -519,7 +540,7 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
         html.push_str("<div class=\"card-body\"><div class=\"empty-state\"><div class=\"empty-state-icon\"><svg class=\"icon\"><use href=\"#icon-link-off\"/></svg></div><div class=\"empty-state-title\">还没有短链</div><div class=\"empty-state-text\">点上面的「新建短链」创建第一条。</div></div></div></div>");
         return html;
     }
-    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>名称</th><th>最终访问地址</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
+    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>名称</th><th>最终访问地址</th><th class=\"th-people\">今日真人 / 近 7 天真人</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
     for u in urls {
         let cats = if u.categories.is_empty() {
             "<span class=\"sub\">未分类</span>".to_string()
@@ -542,13 +563,17 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
             .map(|n| format!("<span class=\"sub d-block\">{}</span>", esc(n)))
             .unwrap_or_default();
         html.push_str(&format!(
-            "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
+            "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td class=\"nowrap\">{seen}</td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
              <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
             id = u.id,
             name_attr = esc(&u.name),
             name = esc(&u.name),
             note = note,
             short = short_link_cell(u),
+            seen = {
+                let (today, week) = visits.get(&u.id).copied().unwrap_or((0, 0));
+                format!("{} / {}", today, week)
+            },
             link = esc(&u.link),
             link_short = if u.link.len() > 60 { format!("{}...", &u.link[..57]) } else { esc(&u.link) },
             layers = u.transit_layers,

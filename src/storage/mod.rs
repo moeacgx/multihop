@@ -1,10 +1,12 @@
 mod admin_ext;
 mod schema;
 mod types;
+mod visits;
 
 pub use crate::plugins::DomainColor;
 pub use admin_ext::MonitorCheck;
 pub use types::*;
+pub use visits::{Bucket, PeriodStats, VisitKind, VisitRecord};
 
 use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
 use std::path::Path;
