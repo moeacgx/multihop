@@ -281,7 +281,7 @@ async fn login_page_and_wrong_password_are_chinese() {
     let app = App::logged_out("login");
     let page = app.send(Method::GET, "/admin/login", None, false).await;
     assert_eq!(page.status, StatusCode::OK);
-    for word in ["用户名", "密码", "登录", "多跳跳转后台"] {
+    for word in ["用户名", "密码", "登录", "多跳跳转", "后台管理"] {
         assert!(page.text.contains(word), "登录页缺少「{}」", word);
     }
 
@@ -1652,8 +1652,9 @@ async fn overview_counts_domains_urls_and_categories() {
     let page = app.get("/admin/dashboard").await.text;
     for word in [
         "入口域名",
-        "中转域名",
-        "出口域名",
+        "入口池",
+        "中转池",
+        "出口池",
         "短链",
         "分类",
         "全局开关",

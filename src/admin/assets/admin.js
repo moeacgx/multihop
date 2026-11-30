@@ -6,14 +6,30 @@
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
   var page = document.body.dataset.page;
 
+  // ---------- 侧栏折叠（手机） ----------
+  document.addEventListener('click', function (e) {
+    var toggle = e.target.closest('[data-action="toggle-aside"]');
+    if (!toggle) { return; }
+    var menu = $('#aside-menu');
+    if (!menu) { return; }
+    menu.classList.toggle('show');
+  });
+  document.addEventListener('click', function (e) {
+    var link = e.target.closest('.aside-link');
+    var menu = $('#aside-menu');
+    if (link && menu && menu.classList.contains('show')) {
+      menu.classList.remove('show');
+    }
+  });
+
   // ---------- 提示 ----------
   function toast(message, kind) {
     var box = $('#toasts');
     if (!box) { return; }
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || 'ok');
-    var icon = kind === 'err' ? '[ERR]' : kind === 'info' ? '[INFO]' : '[OK]';
-    el.innerHTML = '<span class="toast-icon">' + icon + '</span><div class="toast-content">' + message + '</div>';
+    var iconHtml = kind === 'err' ? '<svg class="icon"><use href="#icon-alert-circle"/></svg>' : kind === 'info' ? '<svg class="icon"><use href="#icon-info-circle"/></svg>' : '<svg class="icon"><use href="#icon-circle-check"/></svg>';
+    el.innerHTML = iconHtml + '<div class="toast-content">' + message + '</div>';
     box.appendChild(el);
     setTimeout(function () { el.remove(); }, kind === 'err' ? 8000 : 4000);
   }
@@ -418,20 +434,24 @@
 
   // ---------- 全局开关页 ----------
   function initSwitches() {
-    $$('button.btn-switch, .btn[data-switch]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var key = btn.dataset.switch;
-        var next = btn.getAttribute('aria-checked') !== 'true';
+    $$('.switch-row').forEach(function (row) {
+      row.addEventListener('click', function (e) {
+        // 禁止点击 label 冒泡触发开关切换两次
+        if (e.target.type === 'checkbox') { return; }
+        var input = $('input[data-switch]', row);
+        if (!input) { return; }
+        var key = input.dataset.switch;
+        var next = input.getAttribute('aria-checked') !== 'true';
         var body = {};
         body[key] = next;
-        btn.disabled = true;
+        input.disabled = true;
         api('PUT', '/admin/api/switches', body).then(function (res) {
-          btn.disabled = false;
-          btn.setAttribute('aria-checked', String(res[key]));
-          var state = $('[data-state-for="' + key + '"]');
-          if (state) { state.textContent = res[key] ? '开启' : '关闭'; }
-          toast((btn.getAttribute('aria-label') || '开关') + '已' + (res[key] ? '开启' : '关闭'));
-        }, function (err) { btn.disabled = false; fail(err); });
+          input.disabled = false;
+          input.setAttribute('aria-checked', String(res[key]));
+          $('input.form-check-input', row).checked = res[key];
+          $('.switch-state', row).textContent = res[key] ? '开启' : '关闭';
+          toast((input.getAttribute('aria-label') || '开关') + '已' + (res[key] ? '开启' : '关闭'));
+        }, function (err) { input.disabled = false; fail(err); });
       });
     });
   }
