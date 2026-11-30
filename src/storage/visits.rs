@@ -12,13 +12,17 @@
 //! - `visitor_salt`: the salt of each day, made on the first visit of the day.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
+use time::Date;
 
 use super::{Storage, StorageResult};
 use crate::stats::DayRanges;
+
+static VISIT_WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// Who made a visit
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,14 @@ pub struct VisitRecord<'a> {
     pub kind: VisitKind,
     /// The visitor hash. Only people are tracked; it is ignored for crawlers.
     pub visitor: Option<&'a str>,
+    /// Hour of the day in the operator's time zone, 0 to 23
+    pub hour: u8,
+    /// Unix seconds
+    pub at: i64,
+    /// Client address as `ip_store` wrote it: masked, full, or none when storing is off
+    pub ip: Option<&'a str>,
+    /// User-Agent of the request; empty when the request had none
+    pub user_agent: &'a str,
 }
 
 /// Visits of one period
@@ -125,6 +137,7 @@ pub struct VisitStats {
 
 pub fn init_tables(conn: &Connection) -> SqlResult<()> {
     migrate_visit_daily(conn)?;
+    super::visit_ext::init_tables(conn)?;
     conn.execute(
         "CREATE TABLE IF NOT EXISTS visit_daily (
             url_id INTEGER NOT NULL,
@@ -197,6 +210,18 @@ fn random_salt() -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// `day` moved back by `days` calendar days, still `YYYY-MM-DD`. A malformed day is returned
+/// unchanged, so a broken input never turns into a deletion of the wrong range.
+pub fn day_back(day: &str, days: i64) -> String {
+    let Ok(date) = Date::parse(
+        day,
+        &time::macros::format_description!("[year]-[month]-[day]"),
+    ) else {
+        return day.to_string();
+    };
+    crate::stats::day_string(date - time::Duration::days(days))
+}
+
 impl Storage {
     /// The salt of the day in `ranges`. The first call of a day makes it, and also removes the
     /// visitor rows and salts that have passed the keep window, so the clean-up costs one pass a
@@ -235,9 +260,11 @@ impl Storage {
         Ok(salt)
     }
 
-    /// Count one visit: the day's counter goes up by one, and a person is noted as a visitor of
-    /// the day (once, however often they come back).
+    /// Count one visit: the day's counter goes up by one, the hour's counter too, the visit is
+    /// kept for the recent-visitor list, and a person is noted as a visitor of the day (once,
+    /// however often they come back). Every 100 visits the old event rows are removed.
     pub fn record_visit(&mut self, visit: &VisitRecord<'_>) -> StorageResult<()> {
+        let count = VISIT_WRITES.fetch_add(1, Ordering::Relaxed) + 1;
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO visit_daily (url_id, entry_root, day, kind, count)
@@ -257,6 +284,7 @@ impl Storage {
                 params![visit.day, visit.url_id, visit.entry_root, visitor],
             )?;
         }
+        Self::record_visit_extra(&tx, visit, count)?;
         tx.commit()?;
         Ok(())
     }
@@ -433,6 +461,10 @@ mod tests {
                 day,
                 kind,
                 visitor: None,
+                hour: 12,
+                at: 1_772_000_000,
+                ip: Some("203.0.113.*"),
+                user_agent: "ua",
             })
             .unwrap();
     }
@@ -533,6 +565,10 @@ mod tests {
                     day: &r.today,
                     kind: VisitKind::Human,
                     visitor: Some("aaaaaaaaaaaaaaaa"),
+                    hour: 12,
+                    at: 1_772_000_000,
+                    ip: Some("203.0.113.*"),
+                    user_agent: "ua",
                 })
                 .unwrap();
         }
@@ -543,6 +579,10 @@ mod tests {
                 day: &r.today,
                 kind: VisitKind::Human,
                 visitor: Some("bbbbbbbbbbbbbbbb"),
+                hour: 12,
+                at: 1_772_000_000,
+                ip: Some("203.0.113.*"),
+                user_agent: "ua",
             })
             .unwrap();
         let s = storage.visit_stats(&r).unwrap();
@@ -563,6 +603,10 @@ mod tests {
                 day: &r.today,
                 kind: VisitKind::Bot,
                 visitor: Some("cccccccccccccccc"),
+                hour: 12,
+                at: 1_772_000_000,
+                ip: Some("203.0.113.*"),
+                user_agent: "ua",
             })
             .unwrap();
         assert_eq!(storage.visitor_rows_for_test(), 0);
@@ -586,6 +630,10 @@ mod tests {
                     day,
                     kind: VisitKind::Human,
                     visitor: Some(visitor),
+                    hour: 12,
+                    at: 1_772_000_000,
+                    ip: Some("203.0.113.*"),
+                    user_agent: "ua",
                 })
                 .unwrap();
         }
@@ -607,6 +655,10 @@ mod tests {
                     day: &r.today,
                     kind: VisitKind::Human,
                     visitor: Some("dddddddddddddddd"),
+                    hour: 12,
+                    at: 1_772_000_000,
+                    ip: Some("203.0.113.*"),
+                    user_agent: "ua",
                 })
                 .unwrap();
         }

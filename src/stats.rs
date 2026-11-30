@@ -62,6 +62,14 @@ pub fn local_date(now_unix: i64, offset_hours: i32) -> Date {
         .date()
 }
 
+/// The hour of the day (0 to 23) in the time zone at a moment given in unix seconds
+pub fn local_hour(now_unix: i64, offset_hours: i32) -> u8 {
+    let shifted = now_unix + i64::from(offset_hours) * 3600;
+    OffsetDateTime::from_unix_timestamp(shifted)
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+        .hour()
+}
+
 /// The days the four periods cover. All of them end today; "last 7 days" and "last 30 days"
 /// include today, so they start 6 and 29 days back.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -91,12 +99,17 @@ impl DayRanges {
     }
 
     pub fn now() -> Self {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let now = now_unix();
         Self::at(now, tz_offset_hours())
     }
+}
+
+/// Unix seconds of the current moment
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

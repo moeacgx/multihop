@@ -1,0 +1,14 @@
+chart.js: 4.4.7
+Source: https://www.npmjs.com/package/chart.js/v/4.4.7
+Tarball: chart.js-4.4.7.tgz (from `npm pack chart.js@4.4.7`)
+
+SHA256 Checksums:
+-----------------
+chart.js-4.4.7.tgz:      AF01B7AFDBB70017C079B0DC78EF883F860D28FA2644ED78906A39090D07134F
+chart.umd.js (npm dist): 2812CB8825FDC57469EB2F7BB055E9429244E599920511EE477E828499B632CB
+chart.umd.js (this dir): 2812CB8825FDC57469EB2F7BB055E9429244E599920511EE477E828499B632CB
+LICENSE.md:              41A84AA2CABA645F966A18D9C2056B73E6D3A81D80BC0046BC0011A2634D4CCE
+
+The vendored chart.umd.js is byte-identical to dist/chart.umd.js of the npm
+package (same SHA256). Only the UMD build is copied: no source maps, no ESM
+fragments, no chunks. Size: 205,615 bytes.

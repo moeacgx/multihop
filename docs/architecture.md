@@ -112,13 +112,19 @@ DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式�
 
 浏览统计在入口这一步记数，口径写在 `docs/spec.md` 的「浏览统计」。只有入口访问返回了跳转，才会记数：`src/server/mod.rs` 的 `entry_visit` 把成功的访问交给 `count_visit`，中转和出口的后续跳、404、后台页面都不经过它。记数发生在响应已经决定之后，写库出错只记日志，不影响跳转。
 
-数据在三张表里，建表和迁移在 `src/storage/visits.rs`：
+数据在五张表里。`visit_daily`、`visitor_daily`、`visitor_salt` 的建表和迁移在 `src/storage/visits.rs`，`visit_hourly` 和 `visit_events` 在 `src/storage/visit_ext.rs`：
 
 - `visit_daily`：每条短链、每个入口根域名、每天、每种访客（`human` 或 `bot`）一行计数。外键指向 `urls` 并级联删除，所以删短链会删它的统计；不指向域名池，入口域名移出池后历史还在。旧版没有 `kind` 列的表在启动时迁移，已有的计数一律算真人。
+- `visit_hourly`：同上，按小时一行（主键加 `hour`，0 到 23）。和日报表在同一笔事务里写。
 - `visitor_daily`：每天、每条短链、每个入口、每个真人访客标识一行，只记真人，只保留 31 天。
 - `visitor_salt`：每天一个随机盐，每天第一次访问时生成，同时清掉过期的访客记录和盐。
+- `visit_events`：最近访客明细，一次有效访问一行：时间、日期、短链、入口根域名、类型、访客标识、IP、User-Agent（截到 300 个字符）。`at DESC` 和 `day` 两个索引。没有外键，短链删除后行还在，查询时左连接 `urls` 取名称，取不到就标「短链已删除」。保留最近 7 天、最多 5 万行，写入时每 100 次访问清一次，先删过期日期，再删超出条数的最旧行。
 
-日期运算集中在 `src/stats.rs`：时区只在这里读一次（`MULTIHOP_TZ_OFFSET_HOURS`，默认 8），今日、昨天、近 7 天、近 30 天的起止日期都在这里算。真人和蜘蛛的判断在 `src/server/bot_detect.rs`，访客标识和客户端 IP 的取法在 `src/server/visitor.rs`。入口前面有 Cloudflare 时取 `CF-Connecting-IP`，没有就取 TCP 对端地址，所以服务用 `into_make_service_with_connect_info` 启动。
+日期运算集中在 `src/stats.rs`：时区只在这里读一次（`MULTIHOP_TZ_OFFSET_HOURS`，默认 8），今日、昨天、近 7 天、近 30 天的起止日期和当前小时都在这里算。真人和蜘蛛的判断在 `src/server/bot_detect.rs`，访客标识和客户端 IP 的取法在 `src/server/visitor.rs`。入口前面有 Cloudflare 时取 `CF-Connecting-IP`，没有就取 TCP 对端地址，所以服务用 `into_make_service_with_connect_info` 启动。
+
+IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHOP_STORE_IP` 决定：`masked`（默认）只留 IPv4 前三段或 IPv6 前三组，`full` 写完整地址，`off` 不写。取值无效时按 `masked` 处理。访客标识不管哪种模式都按真实地址算。设备和系统的解析在 `src/server/ua_info.rs`，只按 User-Agent 关键词匹配。
+
+首页的数据统计页 `/admin/dashboard` 由 `src/admin/pages.rs` 组装 `src/admin/dashboard_templates.rs` 的六块内容，数字来自 `src/admin/stats_api.rs` 里同一组函数，页面和接口不会对不上。五个接口都在 `/admin/api/stats/` 下（`overview`、`hourly`、`daily`、`detail`、`visitors`），都要登录，日期按操作者时区解析，范围最多 366 天，非法日期返回中文错误。页面脚本在 `assets/admin.js` 的 `initDashboard`，每 30 秒重新取一次最近的访客页。图表库是 `src/admin/assets/vendor/chartjs/` 的 Chart.js 4.4.7 UMD 构建，经 `/admin/static/chart.js` 从二进制发出，版本和校验和写在同目录的 `VERSION.txt`，运行时不连 CDN。
 
 后台的统计页 `/admin/stats` 和接口 `/admin/api/stats/entries`、`/admin/api/stats/urls` 由 `src/admin/stats.rs` 里同一个函数生成，页面上的数字就是接口返回的数字。页面脚本在 `assets/admin.js` 的 `initStats`。
 
@@ -154,7 +160,7 @@ DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式�
 
 改动走独立的 JSON 接口，和只读的页面分开。新添加的根域名先是没入池，保存域名时不调用 Cloudflare，也不跑跳转引擎。删除域名只删池里的记录。
 
-后台的页面全是中文，访问 `/admin` 直接进入：已登录去概览，没登录去登录页。页面有概览、域名池、短链、分类、浏览统计、全局开关、拨测监测和 Cloudflare。页面是服务端渲染的，改动由页面脚本调用 JSON 接口，脚本和样式编进主程序，不用外部资源。
+后台的页面全是中文，访问 `/admin` 直接进入：已登录去数据统计页，没登录去登录页。页面有数据统计（首页）、域名池、短链、分类、浏览统计、全局开关、插件管理、拨测监测和 Cloudflare。页面是服务端渲染的，改动由页面脚本调用 JSON 接口，脚本和样式编进主程序，不用外部资源。
 
 后台和插件定时任务共用 `src/runtime.rs` 里的那一个核心（`Arc<std::sync::Mutex<Core>>`）。后台处理请求时在阻塞线程里拿锁，锁不跨 await；拨测和 Cloudflare 的手动操作用核心的插件宿主里同一份插件实例，不另建。
 
