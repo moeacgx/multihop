@@ -12,6 +12,8 @@
 
 mod bot_detect;
 mod html;
+pub(crate) mod ip_store;
+pub(crate) mod ua_info;
 mod visitor;
 mod visits;
 
@@ -291,12 +293,13 @@ fn count_visit(
         .get(header::USER_AGENT)
         .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
     let kind = bot_detect::classify(user_agent.as_deref());
+    let address = visitor::client_ip(headers, peer);
     // only people are tracked as visitors
     let visitor = if kind == crate::storage::VisitKind::Human {
         match storage.visitor_salt(ranges) {
             Ok(salt) => Some(visitor::visitor_id(
                 &salt,
-                visitor::client_ip(headers, peer),
+                address,
                 user_agent.as_deref().unwrap_or(""),
             )),
             Err(e) => {
@@ -307,12 +310,20 @@ fn count_visit(
     } else {
         None
     };
+    let now = crate::stats::now_unix();
+    // the address is kept under MULTIHOP_STORE_IP (masked by default); the visitor hash above is
+    // made from the real address either way
+    let stored_ip = ip_store::stored(address, ip_store::mode());
     let record = VisitRecord {
         url_id: hit.url_id,
         entry_root: &hit.entry_root,
         day: &ranges.today,
         kind,
         visitor: visitor.as_deref(),
+        hour: crate::stats::local_hour(now, crate::stats::tz_offset_hours()),
+        at: now,
+        ip: stored_ip.as_deref(),
+        user_agent: user_agent.as_deref().unwrap_or(""),
     };
     if let Err(e) = storage.record_visit(&record) {
         tracing::error!("记录浏览统计失败（跳转不受影响）：{}", e);

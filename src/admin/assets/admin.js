@@ -1065,6 +1065,320 @@
     if (field) { window.setTimeout(function () { field.focus({ preventScroll: true }); }, 300); }
   }
 
+  // ---------- 数据统计页（首页） ----------
+  // 页面进来时六块内容已经由服务端渲染好；这里负责换日期范围、切换曲线、翻页和 30 秒自动刷新。
+  // Chart.js 只在统计页加载（/admin/static/chart.js），其他页面没有 window.Chart。
+  var DASH_COLORS = {
+    human: { line: '#0d6efd', fill: 'rgba(13, 110, 253, 0.12)' },
+    bot: { line: '#e8930c', fill: 'rgba(232, 147, 12, 0.12)' },
+    visitors: { line: '#2fb344', fill: 'rgba(47, 179, 68, 0.12)' }
+  };
+  var DASH_REFRESH_MS = 30000;
+
+  function dashNumber(value) {
+    return String(value == null ? 0 : value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function dashJson(id) {
+    var el = document.getElementById(id);
+    if (!el) { return null; }
+    try { return JSON.parse(el.textContent); } catch (e) { return null; }
+  }
+
+  function dashChartOptions(maxTicks) {
+    return {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 250 },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: 'rgba(43, 47, 54, 0.92)',
+          padding: 10,
+          callbacks: {
+            label: function (item) { return item.dataset.label + '：' + dashNumber(item.parsed.y); }
+          }
+        }
+      },
+      scales: {
+        x: { grid: { color: 'rgba(0, 0, 0, 0.04)' }, ticks: { color: '#6b7280', maxRotation: 0, autoSkip: true, maxTicksLimit: maxTicks || 12 } },
+        y: { beginAtZero: true, grid: { color: 'rgba(0, 0, 0, 0.06)' }, ticks: { color: '#6b7280', precision: 0 } }
+      }
+    };
+  }
+
+  function dashLine(key, label, values, color, fill) {
+    return {
+      key: key,
+      label: label,
+      data: values,
+      borderColor: color.line,
+      backgroundColor: color.fill,
+      fill: fill,
+      tension: 0.3,
+      borderWidth: 2,
+      pointRadius: 2,
+      pointHoverRadius: 5,
+      pointBackgroundColor: color.line
+    };
+  }
+
+  function dashMakeChart(canvas, labels, datasets, maxTicks) {
+    if (!window.Chart || !canvas) { return null; }
+    return new Chart(canvas, {
+      type: 'line',
+      data: { labels: labels, datasets: datasets },
+      options: dashChartOptions(maxTicks)
+    });
+  }
+
+  // 曲线开关：按下 = 显示，再按一次 = 隐藏
+  function dashLegend(chart, root, shown) {
+    if (!chart || !root) { return; }
+    $$('.dash-legend-btn', root).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var key = btn.dataset.series;
+        var on = btn.getAttribute('aria-pressed') !== 'true';
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        shown[key] = on;
+        var index = chart.data.datasets.findIndex(function (d) { return d.key === key; });
+        if (index !== -1) {
+          chart.setDatasetVisibility(index, on);
+          chart.update();
+        }
+      });
+    });
+  }
+
+  function dashDate(date) {
+    return date.getFullYear() + '-' + ('0' + (date.getMonth() + 1)).slice(-2) + '-' + ('0' + date.getDate()).slice(-2);
+  }
+
+  function initDashboard() {
+    var root = $('#dash-visitors');
+    if (!root) { return; }
+    var fromInput = $('#dash-range-from');
+    var toInput = $('#dash-range-to');
+    var errorBox = $('#dash-range-error');
+    var today = ($('#dash-hourly') && $('#dash-hourly').dataset.day) || '';
+
+    function setError(message) {
+      if (!errorBox) { return; }
+      errorBox.textContent = message || '';
+      errorBox.hidden = !message;
+    }
+
+    // 快捷按钮的按下状态跟着当前范围走
+    function markQuick(from, to) {
+      if (!today) { return; }
+      $$('.dash-quick').forEach(function (btn) {
+        var start = new Date(today + 'T00:00:00');
+        start.setDate(start.getDate() - (Number(btn.dataset.days) - 1));
+        var pressed = from === dashDate(start) && to === today;
+        btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      });
+    }
+
+    // ---------- 今日趋势 ----------
+    var hourlyBox = $('#dash-hourly');
+    var hourlyChart = null;
+    var hourlyShown = { human: true, bot: true };
+    (function drawHourly() {
+      var data = dashJson('dash-hourly-data');
+      if (!data) { return; }
+      var labels = [];
+      for (var i = 0; i < 24; i += 1) { labels.push(String(i)); }
+      var any = data.human.concat(data.bot).some(function (v) { return v > 0; });
+      var empty = hourlyBox ? $('.dash-chart-empty', hourlyBox) : null;
+      if (empty) { empty.hidden = any; }
+      hourlyChart = dashMakeChart($('#dash-hourly-canvas'), labels, [
+        dashLine('human', '真人', data.human, DASH_COLORS.human, true),
+        dashLine('bot', '蜘蛛', data.bot, DASH_COLORS.bot, false)
+      ], 12);
+      dashLegend(hourlyChart, hourlyBox, hourlyShown);
+    })();
+
+    // ---------- 日期趋势 ----------
+    var dailyBox = $('#dash-daily');
+    var dailyChart = null;
+    var dailyShown = { human: true, bot: true, visitors: true };
+    function drawDaily(data) {
+      if (!data) { return; }
+      var labels = data.labels;
+      var series = [
+        dashLine('human', '真人', data.human, DASH_COLORS.human, false),
+        dashLine('bot', '蜘蛛', data.bot, DASH_COLORS.bot, false),
+        dashLine('visitors', '独立访客', data.visitors, DASH_COLORS.visitors, false)
+      ];
+      var empty = dailyBox ? $('.dash-chart-empty', dailyBox) : null;
+      if (empty) {
+        empty.hidden = labels.length > 0 && data.human.concat(data.bot, data.visitors).some(function (v) { return v > 0; });
+      }
+      if (!dailyChart) {
+        dailyChart = dashMakeChart($('#dash-daily-canvas'), labels, series);
+        dashLegend(dailyChart, dailyBox, dailyShown);
+      } else {
+        dailyChart.data.labels = labels;
+        dailyChart.data.datasets = series;
+        // 已经隐藏的曲线保持隐藏
+        Object.keys(dailyShown).forEach(function (key) {
+          var index = series.findIndex(function (d) { return d.key === key; });
+          if (index !== -1) { dailyChart.setDatasetVisibility(index, dailyShown[key]); }
+        });
+        dailyChart.update();
+      }
+    }
+    drawDaily(dashJson('dash-daily-data'));
+
+    // ---------- 明细表 ----------
+    function drawDetail(detail) {
+      var body = $('#dash-detail tbody');
+      if (!body || !detail) { return; }
+      body.innerHTML = detail.rows.map(function (row) {
+        return '<tr><td class="nowrap">' + row.day + '</td><td class="num">' + row.human + '</td><td class="num">' + row.bot + '</td><td class="num">' + row.visitors + '</td><td class="num">' + row.total + '</td></tr>';
+      }).join('');
+      var set = function (id, value) { var el = $('#' + id); if (el) { el.textContent = value; } };
+      set('dash-total-human', detail.total.human);
+      set('dash-total-bot', detail.total.bot);
+      set('dash-total-visitors', detail.total.visitors);
+      set('dash-total-all', detail.total.total);
+      var range = $('#dash-detail-range');
+      if (range) { range.textContent = detail.from + ' 至 ' + detail.to + '，每天一行'; }
+    }
+
+    // ---------- 最近访客 ----------
+    function visitorQuery(page) {
+      var params = ['page=' + page, 'page_size=' + (root.dataset.pageSize || 10)];
+      if (root.dataset.entry) { params.push('entry=' + encodeURIComponent(root.dataset.entry)); }
+      if (root.dataset.kind) { params.push('kind=' + encodeURIComponent(root.dataset.kind)); }
+      if (root.dataset.urlId) { params.push('url_id=' + encodeURIComponent(root.dataset.urlId)); }
+      return params.join('&');
+    }
+
+    function drawVisitors(res, page) {
+      var body = $('#dash-visitors-body');
+      var empty = $('#dash-visitors-empty');
+      if (!body || !res) { return; }
+      body.innerHTML = res.rows.map(function (row) {
+        var ip = row.ip ? '<code>' + row.ip + '</code>' : '<span class="sub">未记录</span>';
+        var name = row.url_name ? '<span class="dash-source-name">' + row.url_name + '</span>' : (row.url_exists ? '<span class="sub">（未命名短链）</span>' : '<span class="sub">短链已删除</span>');
+        var kind = row.kind === 'bot' ? '<span class="badge bg-yellow-lt">蜘蛛</span>' : '<span class="badge bg-green-lt">真人</span>';
+        return '<tr><td class="nowrap">' + row.day + ' ' + row.time + '</td><td class="nowrap">' + ip + '</td><td class="nowrap">' + row.device + '</td><td class="nowrap">' + row.os + '</td><td class="nowrap">' + row.platform + '</td><td><code class="dash-source-entry">' + row.entry_root + '</code>' + name + '</td><td class="nowrap">' + kind + '</td></tr>';
+      }).join('');
+      if (empty) { empty.hidden = res.total !== 0; }
+      root.dataset.pageNo = page;
+      root.dataset.total = res.total;
+      root.dataset.pages = res.pages;
+      var count = $('#dash-visitors-count');
+      if (count) { count.textContent = '共 ' + res.total + ' 条，每 30 秒自动刷新'; }
+      var info = $('#dash-page-info');
+      if (info) { info.textContent = '第 ' + (res.total === 0 ? 0 : page) + ' / ' + res.pages + ' 页'; }
+      var prev = $('[data-page="prev"]', root);
+      var next = $('[data-page="next"]', root);
+      if (prev) { prev.disabled = page <= 1; }
+      if (next) { next.disabled = page >= res.pages; }
+    }
+
+    function loadVisitors(page) {
+      var target = page || Number(root.dataset.pageNo) || 1;
+      return api('GET', '/admin/api/stats/visitors?' + visitorQuery(target)).then(function (res) {
+        drawVisitors(res, target);
+        return res;
+      });
+    }
+
+    // ---------- 换日期范围（日期趋势 + 明细表） ----------
+    function loadRange() {
+      var from = fromInput ? fromInput.value : '';
+      var to = toInput ? toInput.value : '';
+      if (!from || !to) { setError('请选择开始和结束日期'); return; }
+      var query = 'from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to);
+      setError('');
+      var apply = $('#dash-apply');
+      busy(apply, true);
+      Promise.all([
+        api('GET', '/admin/api/stats/daily?' + query),
+        api('GET', '/admin/api/stats/detail?' + query)
+      ]).then(function (results) {
+        busy(apply, false);
+        var daily = results[0];
+        drawDaily({
+          labels: daily.days.map(function (d) { return d.day; }),
+          human: daily.days.map(function (d) { return d.human; }),
+          bot: daily.days.map(function (d) { return d.bot; }),
+          visitors: daily.days.map(function (d) { return d.visitors; })
+        });
+        drawDetail(results[1]);
+        var range = $('#dash-daily-range');
+        if (range) { range.textContent = daily.from + ' 至 ' + daily.to; }
+        markQuick(daily.from, daily.to);
+      }, function (err) {
+        busy(apply, false);
+        // 错误就写在两个日期框下面，不弹窗、不白屏，原来的图和数据不动
+        setError(err && err.message ? err.message : '日期范围无效');
+      });
+    }
+
+    $$('.dash-quick').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!today) { return; }
+        var start = new Date(today + 'T00:00:00');
+        start.setDate(start.getDate() - (Number(btn.dataset.days) - 1));
+        if (fromInput) { fromInput.value = dashDate(start); }
+        if (toInput) { toInput.value = today; }
+        loadRange();
+      });
+    });
+    if (fromInput) { fromInput.addEventListener('change', function () { markQuick(fromInput.value, toInput ? toInput.value : ''); }); }
+    if (toInput) { toInput.addEventListener('change', function () { markQuick(fromInput ? fromInput.value : '', toInput.value); }); }
+    var apply = $('#dash-apply');
+    if (apply) { apply.addEventListener('click', function () { loadRange(); }); }
+    var refresh = $('#dash-refresh');
+    if (refresh) { refresh.addEventListener('click', function () { location.reload(); }); }
+
+    // ---------- 最近访客：筛选、翻页、30 秒刷新 ----------
+    var entrySelect = $('#dash-filter-entry');
+    var kindSelect = $('#dash-filter-kind');
+    if (entrySelect) {
+      entrySelect.addEventListener('change', function () {
+        root.dataset.entry = entrySelect.value;
+        loadVisitors(1).catch(fail);
+      });
+    }
+    if (kindSelect) {
+      kindSelect.addEventListener('change', function () {
+        root.dataset.kind = kindSelect.value;
+        loadVisitors(1).catch(fail);
+      });
+    }
+    var visitorsRefresh = $('#dash-visitors-refresh');
+    if (visitorsRefresh) {
+      visitorsRefresh.addEventListener('click', function () {
+        busy(visitorsRefresh, true);
+        loadVisitors().then(function () { busy(visitorsRefresh, false); }, function (err) { busy(visitorsRefresh, false); fail(err); });
+      });
+    }
+    root.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-page]');
+      if (!btn || btn.disabled) { return; }
+      var page = Number(root.dataset.pageNo) || 1;
+      var pages = Number(root.dataset.pages) || 0;
+      var target = btn.dataset.page === 'prev' ? page - 1 : page + 1;
+      if (target < 1 || target > pages) { return; }
+      loadVisitors(target).catch(fail);
+    });
+    // 每 30 秒刷新当前页。每次先从两个下拉框重新读一遍筛选，翻到第几页就刷新第几页，
+    // 输入框本身不重建，所以输入内容不会丢。
+    window.setInterval(function () {
+      if (document.hidden) { return; }
+      if (entrySelect) { root.dataset.entry = entrySelect.value; }
+      if (kindSelect) { root.dataset.kind = kindSelect.value; }
+      loadVisitors().catch(function () { /* 自动刷新失败不打扰，下一次再试 */ });
+    }, DASH_REFRESH_MS);
+    markQuick(fromInput ? fromInput.value : '', toInput ? toInput.value : '');
+  }
+
   // ---------- 启动 ----------
   $$('[data-collapse]').forEach(initCollapse);
   // 从插件管理页点「设置」进来：带 #plugin-settings，直接展开（不改记住的状态）
@@ -1077,7 +1391,8 @@
     urls: initUrls,
     categories: function () { if ($('#category-form')) { initCategories(); } },
     monitor: initMonitor,
-    stats: initStats
+    stats: initStats,
+    dashboard: initDashboard
   };
   if (inits[page]) { inits[page](); }
   if ($('#url-form')) { initUrlForm(); }

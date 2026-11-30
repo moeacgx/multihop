@@ -7,7 +7,7 @@ use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
 
 use super::handlers::{self, AppState};
-use super::{pages, plugin_api, plugins, stats};
+use super::{pages, plugin_api, plugins, stats, stats_api};
 
 pub fn create_admin_router(state: AppState) -> Router {
     // Create session store
@@ -39,6 +39,7 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/admin/static/tabler.js", get(pages::static_tabler_js))
         .route("/admin/static/admin.css", get(pages::static_css))
         .route("/admin/static/admin.js", get(pages::static_js))
+        .route("/admin/static/chart.js", get(pages::static_chart_js))
         // Pages
         .route("/admin/dashboard", get(pages::dashboard))
         .route("/admin/domains", get(pages::domains))
@@ -142,6 +143,12 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/admin/stats", get(pages::stats))
         .route("/admin/api/stats/entries", get(stats::get_stats_by_entry))
         .route("/admin/api/stats/urls", get(stats::get_stats_by_url))
+        // Data dashboard (the admin home page)
+        .route("/admin/api/stats/overview", get(stats_api::get_overview))
+        .route("/admin/api/stats/hourly", get(stats_api::get_hourly))
+        .route("/admin/api/stats/daily", get(stats_api::get_daily))
+        .route("/admin/api/stats/detail", get(stats_api::get_detail))
+        .route("/admin/api/stats/visitors", get(stats_api::get_visitors))
         .with_state(state)
         .layer(session_layer)
         .layer(TraceLayer::new_for_http())

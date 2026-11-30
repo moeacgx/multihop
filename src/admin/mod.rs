@@ -1,4 +1,5 @@
 mod auth;
+mod dashboard_templates;
 pub mod handlers;
 mod pages;
 mod plugin_api;
@@ -7,6 +8,7 @@ mod plugin_view;
 mod plugins;
 mod routes;
 mod stats;
+mod stats_api;
 mod stats_templates;
 mod templates;
 #[cfg(test)]

@@ -1,11 +1,13 @@
 mod admin_ext;
 mod schema;
 mod types;
+mod visit_ext;
 mod visits;
 
 pub use crate::plugins::DomainColor;
 pub use admin_ext::MonitorCheck;
 pub use types::*;
+pub use visit_ext::{EventFilter, VisitEventRow};
 pub use visits::{Bucket, PeriodStats, VisitKind, VisitRecord};
 
 use rusqlite::{Connection, OptionalExtension, Result as SqlResult};

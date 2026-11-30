@@ -1376,8 +1376,9 @@ async fn monitor_run_reports_colors_and_leaves_the_dispatch_switch_alone() {
     }
     let domains = app.get("/admin/domains").await.text;
     assert!(domains.contains("红色") && domains.contains("正常"));
+    // the home page is the data dashboard now; monitor results live on their own page
     let dashboard = app.get("/admin/dashboard").await.text;
-    assert!(dashboard.contains("最近监测结果") && dashboard.contains("sick.com"));
+    assert!(dashboard.contains("数据统计") && !dashboard.contains("最近监测结果"));
 }
 
 #[tokio::test]
@@ -1638,35 +1639,6 @@ async fn a_failed_cloudflare_delete_keeps_the_domain_and_explains_in_chinese() {
 // Overview
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn overview_counts_domains_urls_and_categories() {
-    let app = App::new("overview").await;
-    app.add_domain("entry.com", "entry", Some("go")).await;
-    app.add_domain("mid.com", "transit", None).await;
-    app.new_url("甲", "go.entry.com").await;
-    app.new_url("乙", "go.entry.com").await;
-    app.post("/admin/api/categories", json!({ "name": "分类一" }))
-        .await;
-
-    let page = app.get("/admin/dashboard").await.text;
-    for word in [
-        "入口域名",
-        "入口池",
-        "中转池",
-        "出口池",
-        "短链",
-        "分类",
-        "全局开关",
-        "调度开关",
-        "最近监测结果",
-        "已入池 0",
-    ] {
-        assert!(page.contains(word), "概览缺少「{}」", word);
-    }
-    assert!(page.contains("<div class=\"stat-value\">2</div>"));
-    assert!(page.contains("<div class=\"stat-value\">1</div>"));
-}
-
 // ---------------------------------------------------------------------------
 // Visit statistics
 // ---------------------------------------------------------------------------
@@ -1688,6 +1660,10 @@ fn seed_visits(app: &App, url_id: i64, human: usize, bot: usize) {
                 day: &day,
                 kind: VisitKind::Human,
                 visitor: Some(&visitor),
+                hour: 12,
+                at: 1_772_000_000,
+                ip: Some("203.0.113.*"),
+                user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36",
             })
             .unwrap();
     }
@@ -1699,6 +1675,10 @@ fn seed_visits(app: &App, url_id: i64, human: usize, bot: usize) {
                 day: &day,
                 kind: VisitKind::Bot,
                 visitor: None,
+                hour: 12,
+                at: 1_772_000_000,
+                ip: Some("203.0.113.*"),
+                user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36",
             })
             .unwrap();
     }
@@ -1938,14 +1918,20 @@ async fn stats_page_shows_empty_states_without_entries_or_links() {
 }
 
 #[tokio::test]
-async fn overview_has_a_todays_visits_card_that_leads_to_the_stats_page() {
+async fn the_home_page_cards_carry_the_visits_it_counts() {
     let (app, _, _, _) = app_with_visits("stats-overview").await;
     let page = app.get("/admin/dashboard").await.text;
-    assert!(page.contains("今日浏览"));
-    assert!(page.contains("href=\"/admin/stats\" class=\"stat-card"));
-    // the main number is people, the hint gives the total and the crawlers
-    assert!(page.contains("4<small>真人</small>"), "{}", page);
-    assert!(page.contains("总 7 · 蜘蛛 3"));
+    // four cards, the total first
+    assert!(page.contains("data-card=\"total\""), "{}", page);
+    assert!(page.contains("data-card=\"human\""));
+    assert!(page.contains("data-card=\"bot\""));
+    assert!(page.contains("data-card=\"visitors\""));
+    // 4 people, 3 crawlers: seven visits in all
+    assert!(page.contains(">7</div>"), "总访问应是 7");
+    assert!(page.contains(">4</div>"), "真人访问应是 4");
+    assert!(page.contains(">3</div>"), "蜘蛛访问应是 3");
+    // the detail table ends with the same figures
+    assert!(page.contains("id=\"dash-total-all\">7<"), "{}", page);
 }
 
 #[tokio::test]
@@ -3055,4 +3041,272 @@ async fn the_page_script_keeps_the_fold_state_under_a_prefixed_key() {
     let plugins = app.get("/admin/plugins").await.text;
     assert!(plugins.contains("href=\"/admin/cloudflare#plugin-settings\""));
     assert!(plugins.contains("href=\"/admin/monitor#plugin-settings\""));
+}
+
+// ---------------------------------------------------------------------------
+// Data dashboard (the admin home page)
+// ---------------------------------------------------------------------------
+
+/// Visits of the moment: today, the current hour, now. `human` people (each its own visitor)
+/// and `bot` crawlers on the short link, at `entry.com`.
+fn seed_now(app: &App, url_id: i64, human: usize, bot: usize) {
+    let now = crate::stats::now_unix();
+    let ranges = crate::stats::DayRanges::now();
+    let hour = crate::stats::local_hour(now, crate::stats::tz_offset_hours());
+    let mut core = app.core.lock().unwrap();
+    for i in 0..human {
+        let visitor = format!("{:016x}", i + url_id as usize * 1000 + 7);
+        core.storage_mut()
+            .record_visit(&VisitRecord {
+                url_id,
+                entry_root: "entry.com",
+                day: &ranges.today,
+                kind: VisitKind::Human,
+                visitor: Some(&visitor),
+                hour,
+                at: now,
+                ip: Some("120.231.67.*"),
+                user_agent:
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) MicroMessenger/8.0.44",
+            })
+            .unwrap();
+    }
+    for _ in 0..bot {
+        core.storage_mut()
+            .record_visit(&VisitRecord {
+                url_id,
+                entry_root: "entry.com",
+                day: &ranges.today,
+                kind: VisitKind::Bot,
+                visitor: None,
+                hour,
+                at: now,
+                ip: Some("120.231.67.*"),
+                user_agent:
+                    "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            })
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_dashboard_is_the_statistics_page_with_all_six_blocks() {
+    let app = App::new("dash-page").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let url = app.new_url("示例站", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    seed_now(&app, url, 2, 1);
+    let reply = app.get("/admin/dashboard").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let page = reply.text;
+    for needle in [
+        "数据统计",
+        "dash-cards",
+        "id=\"dash-hourly\"",
+        "id=\"dash-daily\"",
+        "id=\"dash-detail\"",
+        "id=\"dash-visitors\"",
+        "/admin/static/chart.js",
+        "今日访问趋势",
+        "日期访问趋势",
+        "访问明细数据",
+        "最近访客记录",
+        "脱敏地址",
+        "示例站",
+    ] {
+        assert!(page.contains(needle), "首页缺少「{}」", needle);
+    }
+    // the old overview is gone
+    assert!(!page.contains("最近监测结果"));
+    assert!(!page.contains("全局开关</h3>"));
+    assert!(!page.contains("Cloudflare 接入</h3>"));
+}
+
+#[tokio::test]
+async fn the_overview_cards_match_the_seeded_visits() {
+    let app = App::new("dash-overview").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let url = app.new_url("示例站", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    seed_now(&app, url, 3, 2);
+    let json = app.get("/admin/api/stats/overview").await.json();
+    let cards = json["cards"].as_array().unwrap();
+    let by_key = |key: &str| {
+        cards
+            .iter()
+            .find(|c| c["key"] == key)
+            .unwrap_or_else(|| panic!("no card {}", key))
+            .clone()
+    };
+    let total = by_key("total");
+    assert_eq!(total["total"].as_i64(), Some(5));
+    assert_eq!(total["today"].as_i64(), Some(5));
+    assert_eq!(total["yesterday"].as_i64(), Some(0));
+    // no divide by zero: yesterday is 0
+    assert!(total["change_percent"].is_null());
+    assert_eq!(by_key("human")["today"].as_i64(), Some(3));
+    assert_eq!(by_key("bot")["today"].as_i64(), Some(2));
+    assert_eq!(by_key("visitors")["today"].as_i64(), Some(3));
+}
+
+#[tokio::test]
+async fn the_hourly_line_has_twenty_four_points_and_the_visit_in_its_hour() {
+    let app = App::new("dash-hourly").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let url = app.new_url("示例站", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    seed_now(&app, url, 2, 1);
+    let json = app.get("/admin/api/stats/hourly").await.json();
+    let hours = json["hours"].as_array().unwrap();
+    assert_eq!(hours.len(), 24);
+    for (i, hour) in hours.iter().enumerate() {
+        assert_eq!(hour["hour"].as_u64(), Some(i as u64));
+    }
+    let now_hour =
+        crate::stats::local_hour(crate::stats::now_unix(), crate::stats::tz_offset_hours())
+            as usize;
+    assert_eq!(hours[now_hour]["human"].as_i64(), Some(2));
+    assert_eq!(hours[now_hour]["bot"].as_i64(), Some(1));
+}
+
+#[tokio::test]
+async fn the_daily_line_fills_the_missing_days_with_zero() {
+    let app = App::new("dash-daily").await;
+    let json = app
+        .get("/admin/api/stats/daily?from=2026-03-01&to=2026-03-05")
+        .await
+        .json();
+    let days = json["days"].as_array().unwrap();
+    assert_eq!(days.len(), 5);
+    assert_eq!(days[0]["day"], "2026-03-01");
+    assert_eq!(days[4]["day"], "2026-03-05");
+    assert!(days.iter().all(|d| d["total"].as_i64() == Some(0)));
+    // no range at all: the last seven days including today
+    let default = app.get("/admin/api/stats/daily").await.json();
+    assert_eq!(default["days"].as_array().unwrap().len(), 7);
+}
+
+#[tokio::test]
+async fn a_bad_date_or_a_too_long_range_is_a_chinese_error() {
+    let app = App::new("dash-bad-date").await;
+    let bad = app
+        .get("/admin/api/stats/daily?from=2026-13-45&to=2026-03-05")
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert!(bad.json()["error"]
+        .as_str()
+        .unwrap()
+        .contains("不是有效的日期"));
+    let long = app
+        .get("/admin/api/stats/daily?from=2020-01-01&to=2026-03-05")
+        .await;
+    assert_eq!(long.status, StatusCode::BAD_REQUEST);
+    assert!(long.json()["error"]
+        .as_str()
+        .unwrap()
+        .contains("最多 366 天"));
+    let reversed = app
+        .get("/admin/api/stats/detail?from=2026-03-05&to=2026-03-01")
+        .await;
+    assert_eq!(reversed.status, StatusCode::BAD_REQUEST);
+    assert!(reversed.json()["error"]
+        .as_str()
+        .unwrap()
+        .contains("开始日期不能晚于结束日期"));
+}
+
+#[tokio::test]
+async fn the_visitor_page_size_is_capped_at_one_hundred() {
+    let app = App::new("dash-page-size").await;
+    let json = app
+        .get("/admin/api/stats/visitors?page=1&page_size=5000")
+        .await
+        .json();
+    assert_eq!(json["page_size"].as_u64(), Some(100));
+    assert_eq!(json["page"].as_u64(), Some(1));
+}
+
+#[tokio::test]
+async fn the_recent_visitors_are_paged_newest_first_with_parsed_labels() {
+    let app = App::new("dash-visitors").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let url = app.new_url("示例站", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    seed_now(&app, url, 2, 1);
+    let json = app
+        .get("/admin/api/stats/visitors?page=1&page_size=10")
+        .await
+        .json();
+    assert_eq!(json["total"].as_i64(), Some(3));
+    let rows = json["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_eq!(row["entry_root"], "entry.com");
+        assert_eq!(row["url_name"], "示例站");
+        assert_eq!(row["ip"], "120.231.67.*");
+    }
+    let phone = rows
+        .iter()
+        .find(|r| r["kind"] == "human")
+        .expect("a human row");
+    assert_eq!(phone["device"], "手机");
+    assert_eq!(phone["os"], "iOS");
+    assert_eq!(phone["platform"], "微信");
+    let crawler = rows.iter().find(|r| r["kind"] == "bot").expect("a bot row");
+    assert_eq!(crawler["platform"], "爬虫");
+    assert_eq!(crawler["kind_label"], "蜘蛛");
+    // the kind filter narrows the list
+    let humans = app.get("/admin/api/stats/visitors?kind=human").await.json();
+    assert_eq!(humans["total"].as_i64(), Some(2));
+    let bad_kind = app.get("/admin/api/stats/visitors?kind=other").await;
+    assert_eq!(bad_kind.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_stats_endpoints_refuse_a_visitor_who_is_not_logged_in() {
+    let app = App::logged_out("dash-auth");
+    for uri in [
+        "/admin/api/stats/overview",
+        "/admin/api/stats/hourly",
+        "/admin/api/stats/daily",
+        "/admin/api/stats/detail",
+        "/admin/api/stats/visitors",
+    ] {
+        let reply = app.send(Method::GET, uri, None, false).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", uri);
+    }
+}
+
+#[tokio::test]
+async fn the_detail_table_has_a_row_per_day_and_a_total_line() {
+    let app = App::new("dash-detail").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let url = app.new_url("示例站", "go.entry.com").await.json()["id"]
+        .as_i64()
+        .unwrap();
+    seed_now(&app, url, 2, 1);
+    let today = crate::stats::DayRanges::now().today;
+    let json = app
+        .get(&format!(
+            "/admin/api/stats/detail?from={}&to={}",
+            today, today
+        ))
+        .await
+        .json();
+    assert_eq!(json["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(json["total"]["human"].as_i64(), Some(2));
+    assert_eq!(json["total"]["bot"].as_i64(), Some(1));
+    assert_eq!(json["total"]["total"].as_i64(), Some(3));
+}
+
+#[tokio::test]
+async fn the_chart_library_is_served_from_the_binary() {
+    let app = App::logged_out("dash-chartjs");
+    let reply = app.get("/admin/static/chart.js").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.text.contains("Chart.js v4.4.7"));
 }

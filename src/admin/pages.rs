@@ -11,14 +11,16 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use tower_sessions::Session;
 
+use crate::admin::dashboard_templates;
 use crate::admin::handlers::{
     build_category_views, build_domain_views, build_url_view, build_url_views, is_authenticated,
     AppState, SESSION_USER_KEY,
 };
 use crate::admin::plugins::{cloudflare_overview, MonitorJob};
 use crate::admin::stats::build_stats;
+use crate::admin::stats_api;
 use crate::admin::stats_templates;
-use crate::admin::templates::{self, esc, OverviewData};
+use crate::admin::templates::{self, esc};
 use crate::admin::AdminError;
 use crate::admin::{plugin_templates, plugin_view};
 use crate::core::Core;
@@ -60,11 +62,33 @@ async fn render_page<F>(
 where
     F: FnOnce(&Core) -> Result<String, AdminError> + Send + 'static,
 {
+    render_page_with_actions(state, session, active, title, move |core| {
+        let body = build(core)?;
+        Ok((String::new(), body))
+    })
+    .await
+}
+
+/// The same, for a page that puts controls on the right of its heading. `build` returns the
+/// heading controls first and the page body second.
+async fn render_page_with_actions<F>(
+    state: &AppState,
+    session: &Session,
+    active: &'static str,
+    title: &'static str,
+    build: F,
+) -> Response
+where
+    F: FnOnce(&Core) -> Result<(String, String), AdminError> + Send + 'static,
+{
     let Some(user) = current_user(session).await else {
         return Redirect::to("/admin/login").into_response();
     };
     match state.with_core(move |core| build(core)).await {
-        Ok(body) => Html(templates::layout(title, active, &user, &body)).into_response(),
+        Ok((actions, body)) => Html(templates::layout_with_actions(
+            title, active, &user, &actions, &body,
+        ))
+        .into_response(),
         Err(err) => {
             let body = format!(
                 "<div class=\"notice bad\">{}</div><p><a href=\"/admin/dashboard\">返回概览</a></p>",
@@ -151,23 +175,21 @@ pub async fn logout(session: Session) -> Redirect {
 // ============================================================================
 
 pub async fn dashboard(State(state): State<AppState>, session: Session) -> Response {
-    render_page(&state, &session, "dashboard", "概览", |core| {
+    render_page_with_actions(&state, &session, "dashboard", "数据统计", |core| {
         let storage = core.storage();
-        let domains = build_domain_views(storage, None)?;
-        let switches = storage.get_switches()?;
-        let checks = storage.recent_monitor_checks(10)?;
-        let visits = storage.visit_stats(&DayRanges::now())?;
-        let data = OverviewData {
-            domains: &domains,
-            url_count: storage.list_urls()?.len(),
-            category_count: storage.list_categories()?.len(),
-            switches: &switches,
-            checks: &checks,
-            cloudflare_ready: cloudflare_overview(core)?.config.ready,
-            visits_today: visits.total.today,
-            visits_yesterday: visits.total.yesterday,
-        };
-        Ok(templates::dashboard_body(&data))
+        let today =
+            crate::stats::local_date(crate::stats::now_unix(), crate::stats::tz_offset_hours());
+        let range = stats_api::default_range(today);
+        let view = dashboard_templates::build_view(
+            storage,
+            &range,
+            today,
+            &crate::storage::EventFilter::default(),
+        )?;
+        Ok((
+            dashboard_templates::actions(&view),
+            dashboard_templates::dashboard_body(&view),
+        ))
     })
     .await
 }
@@ -411,6 +433,17 @@ pub async fn static_js() -> Response {
             "application/javascript; charset=utf-8",
         )],
         templates::ADMIN_JS,
+    )
+        .into_response()
+}
+
+pub async fn static_chart_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        templates::CHART_JS,
     )
         .into_response()
 }

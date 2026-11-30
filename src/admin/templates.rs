@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::admin::handlers::{CategoryView, DomainView, UrlView};
 use crate::admin::plugins::{CloudflareConfigView, CloudflareDomainView, MonitorJob};
-use crate::storage::{Bucket, MonitorCheck, SwitchesRecord};
+use crate::storage::{MonitorCheck, SwitchesRecord};
 
 // Official Tabler assets (vendor)
 pub const TABLER_CSS: &str = include_str!("assets/vendor/tabler/tabler.min.css");
@@ -15,6 +15,9 @@ pub const TABLER_ICONS_SPRITE: &str = include_str!("assets/vendor/tabler/tabler-
 // Custom admin assets
 pub const ADMIN_CSS: &str = include_str!("assets/admin.css");
 pub const ADMIN_JS: &str = include_str!("assets/admin.js");
+
+// Chart.js 4.4.7 (UMD build, MIT), only loaded by the dashboard page
+pub const CHART_JS: &str = include_str!("assets/vendor/chartjs/chart.umd.js");
 
 /// Escape text for HTML content and attribute values
 pub fn esc(input: &str) -> String {
@@ -51,6 +54,18 @@ const MENU: [(&str, &str, &str, &str); 9] = [
 
 /// The page frame: white sidebar + content
 pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
+    layout_with_actions(title, active, user, "", body)
+}
+
+/// The same frame with controls on the right of the page heading. `actions` is HTML built by
+/// the page (already escaped where it holds data).
+pub fn layout_with_actions(
+    title: &str,
+    active: &str,
+    user: &str,
+    actions: &str,
+    body: &str,
+) -> String {
     let mut menu = String::new();
     for (key, href, label, icon) in MENU {
         let active_class = if key == active { " active" } else { "" };
@@ -105,7 +120,7 @@ pub fn layout(title: &str, active: &str, user: &str, body: &str) -> String {
 <div class="app-main">
 <div class="app-content">
 <div class="page-head">
-<h1>{title}</h1>
+<div><h1>{title}</h1>{actions}</div>
 </div>
 {body}
 </div>
@@ -221,14 +236,6 @@ fn pooled_badge(pooled: bool) -> String {
     }
 }
 
-fn on_off_badge(on: bool) -> String {
-    if on {
-        "<span class=\"badge bg-green-lt\">开启</span>".to_string()
-    } else {
-        "<span class=\"badge bg-secondary-lt\">关闭</span>".to_string()
-    }
-}
-
 fn check_icon(ok: bool) -> &'static str {
     if ok {
         "<svg class=\"icon\" style=\"width: 1em; height: 1em; color: #2d8659;\"><use href=\"#icon-check\"/></svg>"
@@ -279,130 +286,6 @@ fn short_link_cell(url: &UrlView) -> String {
 
 fn notice_no_entry() -> String {
     "<div class=\"alert alert-warning\" role=\"alert\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-circle\"/></svg><div class=\"alert-content\">入口池里还没有域名，短链需要选定一个入口域名。请先到<a href=\"/admin/domains\">域名池</a>添加入口域名。</div></div>".to_string()
-}
-
-// ============================================================================
-// Overview
-// ============================================================================
-
-pub struct OverviewData<'a> {
-    pub domains: &'a [DomainView],
-    pub url_count: usize,
-    pub category_count: usize,
-    pub switches: &'a SwitchesRecord,
-    pub checks: &'a [MonitorCheck],
-    pub cloudflare_ready: bool,
-    pub visits_today: Bucket,
-    pub visits_yesterday: Bucket,
-}
-
-pub fn dashboard_body(data: &OverviewData) -> String {
-    let count = |pool: &str| data.domains.iter().filter(|d| d.pool == pool).count();
-    let pooled = |pool: &str| {
-        data.domains
-            .iter()
-            .filter(|d| d.pool == pool && d.pooled)
-            .count()
-    };
-    let mut html = String::new();
-    if count("entry") == 0 {
-        html.push_str(&notice_no_entry());
-    }
-
-    // 渐变大卡 + 两个统计卡
-    html.push_str("<div class=\"hero\"><div class=\"hero-main\"><div class=\"hero-top\"><div class=\"hero-badge\"><svg class=\"icon\"><use href=\"#icon-world\"/></svg></div><div style=\"flex:1\"><div class=\"hero-title\">入口域名</div><div class=\"hero-total\">");
-    html.push_str(&format!(
-        "{}<small>已入池 {}</small></div></div></div><div class=\"hero-pools\">",
-        count("entry"),
-        pooled("entry")
-    ));
-    for (pool, label, sub_label) in [
-        ("entry", "入口池", "总数"),
-        ("transit", "中转池", "总数"),
-        ("exit", "出口池", "总数"),
-    ] {
-        html.push_str(&format!(
-            "<a href=\"/admin/domains#pool-{}\" class=\"hero-pool\"><div class=\"hero-pool-label\">{}</div><div class=\"hero-pool-num\">{}</div><div class=\"hero-pool-sub\">{} · 已入池 {}</div></a>",
-            pool,
-            label,
-            count(pool),
-            sub_label,
-            pooled(pool)
-        ));
-    }
-    html.push_str("</div></div><div class=\"stat-grid\">");
-    html.push_str(&format!(
-        "<a href=\"/admin/urls\" class=\"stat-card\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-link\"/></svg>短链</div><div class=\"stat-value\">{}</div><div class=\"stat-hint\">全部短链</div></a>",
-        data.url_count
-    ));
-    html.push_str(&format!(
-        "<a href=\"/admin/categories\" class=\"stat-card\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-folder\"/></svg>分类</div><div class=\"stat-value\">{}</div><div class=\"stat-hint\">全部分类</div></a>",
-        data.category_count
-    ));
-    // 今日浏览：主数字是真人，点进去看统计页
-    let (today, yesterday) = (&data.visits_today, &data.visits_yesterday);
-    html.push_str(&format!(
-        "<a href=\"/admin/stats\" class=\"stat-card stat-card-wide\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-eye\"/></svg>今日浏览</div><div class=\"stat-value\">{}<small>真人</small></div><div class=\"stat-hint\">总 {} · 蜘蛛 {}</div><div class=\"stat-hint\">昨日真人 {} · 总 {}</div></a>",
-        today.human,
-        today.total(),
-        today.bot,
-        yesterday.human,
-        yesterday.total()
-    ));
-    html.push_str("</div></div>");
-
-    // 全局开关
-    let s = data.switches;
-    html.push_str("<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">全局开关</h3><div class=\"card-actions\"><a href=\"/admin/switches\" class=\"btn btn-sm btn-tint\">去修改</a></div></div><div class=\"card-body p-0\"><ul class=\"state-list\">");
-    html.push_str(&format!(
-        "<li class=\"state-item\"><div><div class=\"state-item-title\">调度开关</div><small class=\"sub\">{}</small></div>{}</li>",
-        if s.dispatch { "黄色和红色域名也参与抽取" } else { "黄色和红色域名退出抽取" },
-        on_off_badge(s.dispatch)
-    ));
-    html.push_str(&format!(
-        "<li class=\"state-item\"><div><div class=\"state-item-title\">中转页面开关</div><small class=\"sub\">默认的 0.5 秒停留页</small></div>{}</li>",
-        on_off_badge(s.transit_page)
-    ));
-    html.push_str(&format!(
-        "<li class=\"state-item\"><div><div class=\"state-item-title\">出口页面开关</div><small class=\"sub\">出口页面的显示状态</small></div>{}</li>",
-        on_off_badge(s.exit_page)
-    ));
-    html.push_str("</ul></div></div>");
-
-    // 最近监测结果
-    html.push_str("<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">最近监测结果</h3><div class=\"card-actions\"><a href=\"/admin/monitor\" class=\"btn btn-sm btn-tint\">去拨测监测</a></div></div>");
-    if data.checks.is_empty() {
-        html.push_str("<div class=\"card-body\"><div class=\"empty-state\"><div class=\"empty-state-icon\"><svg class=\"icon\"><use href=\"#icon-inbox\"/></svg></div><div class=\"empty-state-title\">暂无数据</div><div class=\"empty-state-text\">还没有检测记录。到拨测监测页点「立即检测一次」。</div></div></div>");
-    } else {
-        html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table\"><thead><tr><th>时间</th><th>根域名</th><th>结果</th><th>说明</th></tr></thead><tbody>");
-        for c in data.checks {
-            let result = if c.ok {
-                color_badge(c.color.as_deref())
-            } else {
-                "<span class=\"badge bg-red-lt\">检测失败</span>".to_string()
-            };
-            html.push_str(&format!(
-                "<tr><td class=\"nowrap\">{}</td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
-                time_cell(Some(c.checked_at)),
-                esc(&c.root_domain),
-                result,
-                esc(&c.message)
-            ));
-        }
-        html.push_str("</tbody></table></div>");
-    }
-    html.push_str("</div>");
-
-    // Cloudflare 接入
-    html.push_str(&format!(
-        "<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">Cloudflare 接入</h3><div class=\"card-actions\"><a href=\"/admin/cloudflare\" class=\"btn btn-sm btn-tint\">去查看</a></div></div><div class=\"card-body\">{}</div></div>",
-        if data.cloudflare_ready {
-            "<div class=\"alert alert-success\"><svg class=\"icon alert-icon\"><use href=\"#icon-circle-check\"/></svg><div class=\"alert-content\">环境变量已配置完整，可以接入新域名。</div></div>"
-        } else {
-            "<div class=\"alert alert-warning\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-triangle\"/></svg><div class=\"alert-content\">环境变量还没有配置完整，暂时不能接入新域名。</div></div>"
-        }
-    ));
-    html
 }
 
 // ============================================================================
