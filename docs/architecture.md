@@ -124,6 +124,8 @@ DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式�
 
 短链表的搜索也在这个脚本里（`initStatsSearch`，匹配函数是 `statsMatch`），全部在浏览器里过滤，不请求接口。按短链接口每行除了 `id`、`name`、`entry_domain`、`short_url`、`categories` 和四个时段的计数，还带 `short_code` 和 `target_url`（目标网址）；页面上每一行把名称、短码、入口地址、目标网址写在 `data-name`、`data-code`、`data-entry`、`data-target` 里，搜索只看这四项。
 
+插件页（`/admin/cloudflare`、`/admin/monitor`）的设置表单收在一张默认折叠的卡片里（`src/admin/plugin_templates.rs` 的 `settings_card`），通用的折叠脚本在 `admin.js` 里：带 `data-collapse` 的区块，状态存在 localStorage 的 `multihop:collapsed:<键名>`（1 收起，0 展开），页面上的 `data-open` 是没有记录时的默认值。缺配置或已停用时，折叠的标题行带醒目的徽标和提示，页面上方先放域名状态和检测结果。
+
 ## 插件运行时
 
 主程序启动时，`src/runtime.rs` 一定启动两个插件的定时任务。每一轮开始前先读当前的启用状态和配置（后台设置优先，其次环境变量）：插件被后台停用，或缺必要的配置，就跳过这一轮，日志里用中文写明原因。在后台改配置或启停，不用重启，下一轮就生效。配置的保存、校验和密钥不回显的规则见 `docs/plugins/cloudflare.md` 和 `docs/plugins/monitor.md`，管理页是 `/admin/plugins`。

@@ -2920,3 +2920,139 @@ async fn the_flexible_button_reports_a_chinese_reason_and_keeps_the_stored_state
     assert!(!reply.status.is_success(), "{}", reply.text);
     assert!(reply.text.contains("还没有接入"), "{}", reply.text);
 }
+
+// ============================================================================
+// The settings of the two plugin pages are folded; the status and the results come first
+// ============================================================================
+
+/// The folded settings card of a plugin page: it carries the collapse marks, it is closed in the
+/// HTML (the script only opens it from what the browser remembered), and its key is the one the
+/// script stores the state under.
+fn assert_folded_settings(page: &str, plugin: &str) {
+    let card_start = page
+        .find("id=\"plugin-settings\"")
+        .unwrap_or_else(|| panic!("{} 页没有设置卡片", plugin));
+    let card = &page[card_start..];
+    let tag = &card[..card.find('>').unwrap()];
+    for mark in [
+        "data-collapse".to_string(),
+        format!("data-collapse-key=\"{}-settings\"", plugin),
+        "data-open=\"false\"".to_string(),
+    ] {
+        assert!(tag.contains(&mark), "{} 页的设置卡片缺少 {}", plugin, mark);
+    }
+    let toggle_start = card.find("data-collapse-toggle").expect("没有标题行按钮");
+    let toggle: String = card[toggle_start..].chars().take(300).collect();
+    assert!(toggle.contains("aria-expanded=\"false\""), "{}", plugin);
+    assert!(toggle.contains("aria-controls=\"plugin-settings-body\""));
+    assert!(card.contains("id=\"plugin-settings-body\""));
+    assert!(card.contains("展开设置") && card.contains("插件设置"));
+    // the form sits inside the folding container, not beside it
+    let body = card.find("id=\"plugin-settings-body\"").unwrap();
+    assert!(card.find("id=\"plugin-form\"").unwrap() > body);
+}
+
+#[tokio::test]
+async fn the_cloudflare_settings_are_folded_and_a_missing_configuration_is_called_out() {
+    let app = App::with_settings("collapse-cf-missing").await;
+    let page = app.get("/admin/cloudflare").await.text;
+    assert_folded_settings(&page, "cloudflare");
+    assert!(page.contains("data-status=\"missing\""));
+    assert!(
+        page.contains("缺少配置，点这里填写"),
+        "缺配置时标题行要有提示"
+    );
+    assert!(page.contains("已启用，缺配置"));
+    // the save and test buttons are still there, behind the fold
+    assert!(page.contains("保存设置") && page.contains("测试连接"));
+}
+
+#[tokio::test]
+async fn the_monitor_settings_are_folded_and_a_missing_key_is_called_out() {
+    let app = App::with_settings("collapse-monitor-missing").await;
+    let page = app.get("/admin/monitor").await.text;
+    assert_folded_settings(&page, "monitor");
+    assert!(page.contains("data-status=\"missing\""));
+    assert!(page.contains("缺少配置，点这里填写"));
+    // next to the check button, so the owner sees why it cannot run
+    assert!(page.contains("还没有配置接口密钥"));
+}
+
+#[tokio::test]
+async fn a_complete_configuration_has_no_missing_hint_but_stays_folded() {
+    let app = App::with_settings("collapse-ready").await;
+    app.put(CF_SETTINGS, cf_body(&app, "tok-fold-1234")).await;
+    app.put(
+        MONITOR_SETTINGS,
+        json!({ "settings": { "BOCE_API_KEY": "boce-fold-5678" } }),
+    )
+    .await;
+    for (uri, plugin) in [
+        ("/admin/cloudflare", "cloudflare"),
+        ("/admin/monitor", "monitor"),
+    ] {
+        let page = app.get(uri).await.text;
+        assert_folded_settings(&page, plugin);
+        assert!(page.contains("data-status=\"ready\""), "{}", uri);
+        assert!(page.contains("已启用，配置完整"), "{}", uri);
+        assert!(!page.contains("缺少配置，点这里填写"), "{}", uri);
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_plugin_shows_its_state_on_the_folded_row() {
+    let app = App::with_settings("collapse-off").await;
+    app.put(CF_SETTINGS, cf_body(&app, "tok-off-1234")).await;
+    let off = app
+        .put(
+            "/admin/api/plugins/cloudflare/enabled",
+            json!({ "enabled": false }),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text);
+    let page = app.get("/admin/cloudflare").await.text;
+    assert_folded_settings(&page, "cloudflare");
+    assert!(page.contains("data-status=\"disabled\""));
+    assert!(page.contains("已停用") && page.contains("插件已停用，不会运行"));
+}
+
+#[tokio::test]
+async fn the_status_tables_come_before_the_settings_summary() {
+    let app = App::with_settings("collapse-order").await;
+    app.add_domain("fresh.com", "transit", None).await;
+
+    let cf = app.get("/admin/cloudflare").await.text;
+    let table = cf.find("id=\"cf-card\"").expect("没有域名状态表");
+    assert!(cf.contains("接入选中的域名"));
+    assert!(
+        table < cf.find("解析记录类型").unwrap(),
+        "配置摘要应该在状态表下面"
+    );
+    assert!(table < cf.find("接入流程").unwrap());
+    assert!(cf.contains("id=\"cf-result\""), "接入结果要有地方显示");
+    // the 80 port note is one small line first; its full text is behind the fold
+    assert!(cf.contains("id=\"cf-note\"") && cf.contains("详细说明"));
+    assert!(cf.find("id=\"cf-note\"").unwrap() < table);
+
+    let monitor = app.get("/admin/monitor").await.text;
+    let button = monitor.find("立即检测一次").unwrap();
+    let results = monitor.find("各域名当前结果").unwrap();
+    let summary = monitor.find("对调度的影响").unwrap();
+    assert!(
+        button < summary && results < summary,
+        "配置摘要应该在最下面"
+    );
+}
+
+#[tokio::test]
+async fn the_page_script_keeps_the_fold_state_under_a_prefixed_key() {
+    use super::templates::ADMIN_JS;
+    assert!(ADMIN_JS.contains("multihop:collapsed:"));
+    assert!(ADMIN_JS.contains("localStorage"));
+    assert!(ADMIN_JS.contains("data-collapse"));
+    // the plugin cards open the settings on arrival
+    let app = App::with_settings("collapse-link").await;
+    let plugins = app.get("/admin/plugins").await.text;
+    assert!(plugins.contains("href=\"/admin/cloudflare#plugin-settings\""));
+    assert!(plugins.contains("href=\"/admin/monitor#plugin-settings\""));
+}

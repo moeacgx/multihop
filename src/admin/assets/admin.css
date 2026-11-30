@@ -1856,3 +1856,198 @@ textarea.form-control {
     justify-content: center;
   }
 }
+
+/* ========== 可折叠区块：插件设置、页面说明 ========== */
+
+/* 高度靠 grid 行从 0fr 到 1fr 过渡，不用量高度；收起时内容不可见也不可聚焦 */
+.collapse-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 0.28s ease, visibility 0s linear 0.28s;
+}
+.collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+[data-collapse][data-open="true"] > .collapse-body {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows 0.28s ease, visibility 0s;
+}
+.collapse-chevron {
+  flex: none;
+  transition: transform 0.28s ease;
+}
+[data-collapse][data-open="true"] [data-collapse-toggle] .collapse-chevron {
+  transform: rotate(180deg);
+}
+/* 页面刚加载时按记住的状态直接摆好，不播放动画 */
+[data-collapse].no-anim .collapse-body,
+[data-collapse].no-anim .collapse-chevron {
+  transition: none;
+}
+
+.settings-card {
+  position: relative;
+  overflow: hidden;
+}
+.settings-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: transparent;
+}
+.settings-card[data-status="missing"]::before {
+  background: #b45f0a;
+}
+.settings-card[data-status="disabled"]::before {
+  background: #5f6672;
+}
+.settings-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  width: 100%;
+  min-height: 60px;
+  padding: 12px 24px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.settings-toggle:hover {
+  background: #f7f8fa;
+}
+.settings-toggle:focus-visible {
+  outline: 2px solid var(--mh-primary);
+  outline-offset: -2px;
+}
+.settings-card[data-status="missing"] .settings-toggle {
+  background: var(--mh-warning-tint);
+}
+.settings-card[data-status="missing"] .settings-toggle:hover {
+  background: rgba(217, 130, 43, 0.2);
+}
+.settings-toggle-icon {
+  display: inline-flex;
+  color: var(--mh-text-3);
+}
+.settings-toggle-text {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-toggle-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #2b2f36;
+}
+.settings-toggle-hint {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #9a5410;
+}
+.settings-card[data-status="disabled"] .settings-toggle-hint {
+  color: var(--mh-text-2);
+}
+.settings-toggle-badge .badge {
+  max-width: 100%;
+  font-size: 13px;
+  white-space: normal;
+  text-align: left;
+}
+/* 缺配置、已停用的徽标用实色，一眼就能看到 */
+.settings-card[data-status="missing"] .settings-toggle-badge .badge {
+  color: #ffffff !important;
+  background: #b45f0a !important;
+  font-weight: 700;
+}
+.settings-card[data-status="disabled"] .settings-toggle-badge .badge {
+  color: #ffffff !important;
+  background: #5f6672 !important;
+  font-weight: 700;
+}
+.settings-toggle-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mh-primary);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.settings-card[data-open="true"] .settings-toggle {
+  border-bottom: 1px solid var(--mh-line);
+}
+
+.note-line {
+  margin-bottom: 20px;
+  padding: 2px 14px 2px 16px;
+  border-radius: 12px;
+  background: var(--mh-primary-tint);
+  color: #2748c7;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.note-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 40px;
+}
+.note-line-head > .icon {
+  flex: none;
+}
+.note-line-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.note-line-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--mh-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.note-line-btn:focus-visible {
+  outline: 2px solid var(--mh-primary);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.note-line-more {
+  margin: 0;
+  padding: 2px 0 12px;
+  overflow-wrap: anywhere;
+}
+.cf-result {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.cf-result:empty {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .settings-toggle {
+    padding: 12px 16px 12px 20px;
+  }
+  .settings-toggle-action {
+    margin-left: auto;
+  }
+}
