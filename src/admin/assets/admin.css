@@ -111,6 +111,7 @@ code {
   inset: 0 auto 0 0;
   z-index: 100;
   width: var(--mh-aside-width);
+  height: 100vh;
   display: flex;
   flex-direction: column;
   background: var(--mh-surface);
@@ -192,6 +193,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  flex: 1;
 }
 .aside-link {
   display: flex;
@@ -266,10 +268,11 @@ code {
 .app-main {
   min-width: 0;
   margin-left: var(--mh-aside-width);
-  padding: 0 40px 56px 40px;
+  padding: 0 32px 56px 32px;
 }
 .app-content {
   max-width: 1280px;
+  width: 100%;
   margin: 0 auto;
   min-width: 0;
 }
@@ -294,6 +297,33 @@ code {
   margin: 4px 0 0;
   color: var(--mh-text-3);
   font-size: 14px;
+}
+
+/* ========== 页面工具栏 ========== */
+
+.page-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 16px 20px;
+  border-radius: var(--mh-radius-card);
+  background: var(--mh-surface);
+  box-shadow: var(--mh-shadow-card);
+}
+.page-toolbar-label {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--mh-text-2);
+}
+.page-toolbar-spacer {
+  flex: 1;
+}
+.page-toolbar-sub {
+  font-size: 14px;
+  color: var(--mh-text-3);
 }
 
 /* ========== 卡片 ========== */
@@ -842,6 +872,7 @@ textarea.form-control {
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
   gap: 20px;
   margin-bottom: 20px;
+  min-width: 0;
 }
 .hero-main {
   padding: 26px 28px 8px;
@@ -849,6 +880,7 @@ textarea.form-control {
   color: #fff;
   background: linear-gradient(135deg, #385ee2, #3c64f1 60%, #5a7bf7);
   box-shadow: 0 8px 22px rgba(59, 94, 225, 0.25);
+  min-width: 0;
 }
 .hero-top {
   display: flex;
@@ -889,6 +921,7 @@ textarea.form-control {
 .hero-pools {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
 }
 .hero-pool {
   display: block;
@@ -921,6 +954,7 @@ textarea.form-control {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+  min-width: 0;
 }
 .stat-card {
   display: flex;
@@ -1328,6 +1362,9 @@ textarea.form-control {
   }
   .hero-main {
     padding: 18px 16px 4px;
+  }
+  .hero-pools {
+    grid-template-columns: minmax(0, 1fr);
   }
   .hero-total {
     font-size: 32px;

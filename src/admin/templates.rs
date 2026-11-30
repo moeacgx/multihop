@@ -470,7 +470,7 @@ pub fn domains_body(domains: &[DomainView]) -> String {
                 .unwrap_or_default();
             html.push_str(&format!(
                 "<tr data-domain=\"{dom}\" data-note=\"{note_attr}\"><td><input type=\"checkbox\" class=\"row-check form-check-input\" value=\"{dom}\" aria-label=\"选择 {dom}\"></td><td><code class=\"cell-name\">{dom}</code></td>{entry}<td>{note}</td><td>{pooled}</td><td>{color}{reason}</td><td class=\"nowrap\">{time}</td>\
-                 <td><div class=\"cell-actions\"><button type=\"button\" class=\"btn btn-sm btn-tint\" data-action=\"edit-note\"><svg class=\"icon\"><use href=\"#icon-pencil\"/></svg></button><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-domain\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
+                 <td><div class=\"cell-actions\"><button type=\"button\" class=\"btn btn-sm btn-tint\" data-action=\"edit-note\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></button><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-domain\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
                 dom = esc(&d.root_domain),
                 note_attr = esc(d.note.as_deref().unwrap_or("")),
                 entry = entry_cell,
@@ -508,9 +508,9 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
         ));
     }
     let mut html = format!(
-        "<div class=\"page-toolbar\"><a class=\"btn btn-primary\" href=\"/admin/urls/new\"><svg class=\"icon\"><use href=\"#icon-plus\"/></svg>新建短链</a>\
-         <label class=\"page-toolbar-label\">分类筛选：</label><select id=\"category-filter\" class=\"form-select\" style=\"width:auto;max-width:200px\">{}</select>\
-         <span class=\"page-toolbar-spacer\"></span><span class=\"page-toolbar-sub\">共 {} 条</span></div>",
+        "<div class=\"page-toolbar\"><label class=\"page-toolbar-label\">分类筛选：</label><select id=\"category-filter\" class=\"form-select\" style=\"width:auto;max-width:200px\">{}</select>\
+         <span class=\"page-toolbar-spacer\"></span><span class=\"page-toolbar-sub\">共 {} 条</span>\
+         <a class=\"btn btn-primary\" href=\"/admin/urls/new\"><svg class=\"icon\"><use href=\"#icon-plus\"/></svg>新建短链</a></div>",
         options,
         urls.len()
     );
@@ -543,7 +543,7 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
             .unwrap_or_default();
         html.push_str(&format!(
             "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
-             <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-pencil\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
+             <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
             id = u.id,
             name_attr = esc(&u.name),
             name = esc(&u.name),
@@ -707,7 +707,7 @@ pub fn categories_body(categories: &[CategoryView]) -> String {
         for c in categories {
             html.push_str(&format!(
                 "<tr data-id=\"{id}\" data-name=\"{name}\" data-note=\"{note}\"><td><a href=\"/admin/categories/{id}\" class=\"link-primary\"><strong>{name}</strong></a></td><td>{note}</td><td>{count}</td>\
-                 <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/categories/{id}\"><svg class=\"icon\"><use href=\"#icon-eye\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint\" data-action=\"edit-category\"><svg class=\"icon\"><use href=\"#icon-pencil\"/></svg></button><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-category\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
+                 <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/categories/{id}\"><svg class=\"icon\"><use href=\"#icon-eye\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint\" data-action=\"edit-category\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></button><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-category\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
                 id = c.id,
                 name = esc(&c.name),
                 note = esc(c.note.as_deref().unwrap_or("")),
@@ -752,7 +752,7 @@ pub fn category_detail_body(category: &CategoryView, urls: &[UrlView]) -> String
     for u in urls {
         html.push_str(&format!(
             "<tr data-id=\"{id}\" data-name=\"{name}\"><td><strong>{name}</strong></td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td>\
-             <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-pencil\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"remove-from-category\"><svg class=\"icon\"><use href=\"#icon-x\"/></svg></button></div></td></tr>",
+             <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"remove-from-category\"><svg class=\"icon\"><use href=\"#icon-x\"/></svg></button></div></td></tr>",
             id = u.id,
             name = esc(&u.name),
             short = short_link_cell(u),
@@ -848,7 +848,7 @@ pub fn monitor_body(
     html.push_str(&format!(
         "<div class=\"card\" id=\"monitor-run\" data-running=\"{running}\" data-configured=\"{configured}\"><div class=\"card-header\"><h3 class=\"card-title\">手动检测</h3></div><div class=\"card-body\">\
          <div class=\"page-toolbar mb-3\"><label class=\"page-toolbar-label\">检测范围：</label><select id=\"run-pool\" class=\"form-select\" style=\"width:auto;max-width:200px\"><option value=\"all\">全部域名池</option><option value=\"entry\">入口池</option><option value=\"transit\">中转池</option><option value=\"exit\">出口池</option></select>\
-         <button type=\"button\" class=\"btn btn-primary\" data-action=\"run-monitor\"><svg class=\"icon\"><use href=\"#icon-play\"/></svg>立即检测一次</button></div>\
+         <button type=\"button\" class=\"btn btn-primary\" data-action=\"run-monitor\"><svg class=\"icon\"><use href=\"#icon-player-play\"/></svg>立即检测一次</button></div>\
          <div id=\"run-status\" class=\"sub mb-2\">{status}</div><div class=\"progress\"><div class=\"progress-bar\" id=\"run-bar\"></div></div>\
          <div class=\"sub mt-2\">每个域名要等探测结果，可能需要几十秒到两分钟。检测在后台进行，可以离开这个页面。接口失败的域名保持原来的颜色。</div></div></div>",
         running = running,
