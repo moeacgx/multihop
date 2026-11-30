@@ -35,6 +35,8 @@ pub fn create_admin_router(state: AppState) -> Router {
         )
         .route("/admin/logout", post(pages::logout))
         // Static files (no external CDN)
+        .route("/admin/static/tabler.css", get(pages::static_tabler_css))
+        .route("/admin/static/tabler.js", get(pages::static_tabler_js))
         .route("/admin/static/admin.css", get(pages::static_css))
         .route("/admin/static/admin.js", get(pages::static_js))
         // Pages

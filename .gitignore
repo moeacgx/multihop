@@ -1,1 +1,13 @@
 /target
+
+# SQLite database files
+*.db
+*.db-shm
+*.db-wal
+
+# Node dependencies
+node_modules/
+
+# Screenshots
+screenshots/
+.tmp/
