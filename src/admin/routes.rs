@@ -7,7 +7,7 @@ use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
 
 use super::handlers::{self, AppState};
-use super::{pages, plugins};
+use super::{pages, plugins, stats};
 
 pub fn create_admin_router(state: AppState) -> Router {
     // Create session store
@@ -115,13 +115,10 @@ pub fn create_admin_router(state: AppState) -> Router {
             "/admin/api/plugins/cloudflare/add",
             post(plugins::cloudflare_add),
         )
-        // Stats
+        // Visit statistics
         .route("/admin/stats", get(pages::stats))
-        .route(
-            "/admin/api/stats/entries",
-            get(handlers::get_stats_by_entry),
-        )
-        .route("/admin/api/stats/urls", get(handlers::get_stats_by_url))
+        .route("/admin/api/stats/entries", get(stats::get_stats_by_entry))
+        .route("/admin/api/stats/urls", get(stats::get_stats_by_url))
         .with_state(state)
         .layer(session_layer)
         .layer(TraceLayer::new_for_http())

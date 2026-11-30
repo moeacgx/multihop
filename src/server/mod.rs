@@ -10,15 +10,18 @@
 //!
 //! Behaviour is described in `docs/spec.md` and `docs/architecture.md`.
 
+mod bot_detect;
 mod html;
+mod visitor;
 mod visits;
 
 #[cfg(test)]
 mod tests;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
@@ -32,58 +35,14 @@ use crate::admin::AdminAuth;
 use crate::core::{GlobalSwitches, JumpEngine, JumpResult};
 use crate::page::{PageAction, PageLayer};
 use crate::runtime::SharedCore;
-use crate::storage::{DomainPool, Storage};
+use crate::stats::DayRanges;
+use crate::storage::{DomainPool, Storage, VisitRecord};
 
 use html::{error_page, is_web_url, nested_page, stay_page, StayKind};
 use visits::{Hop, VisitStore};
 
 /// Path prefix of the hops of a planned visit
 const HOP_PREFIX: &str = "_hop";
-
-/// Get today's date string in YYYY-MM-DD format, adjusted by timezone offset hours.
-/// UTC+8 means 8 hours ahead of UTC, so we add 8 hours to the current UTC time.
-pub fn today_in_tz(tz_offset_hours: i32) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    let adjusted_seconds = now + (tz_offset_hours as i64) * 3600;
-    let days_since_epoch = adjusted_seconds / 86400;
-    // Days since Unix epoch (1970-01-01) to YYYY-MM-DD
-    // This is a simplified version; for correctness we'd use a date library
-    // but for this use case, the formula works:
-    let mut year = 1970;
-    let mut days_left = days_since_epoch;
-    loop {
-        let days_in_year = if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
-            366
-        } else {
-            365
-        };
-        if days_left < days_in_year {
-            break;
-        }
-        days_left -= days_in_year;
-        year += 1;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let month_days = if is_leap {
-        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-    let mut month = 1;
-    let mut day = days_left + 1;
-    for &days_in_month in &month_days {
-        if day <= days_in_month as i64 {
-            break;
-        }
-        day -= days_in_month as i64;
-        month += 1;
-    }
-    format!("{:04}-{:02}-{:02}", year, month, day)
-}
 
 /// How hop URLs are written: the scheme and port the visitor reaches this server on
 #[derive(Debug, Clone)]
@@ -258,6 +217,7 @@ fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
 
 async fn public_handler(
     State(state): State<PublicState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -284,34 +244,79 @@ async fn public_handler(
         [HOP_PREFIX, token, index] => hop_visit(&state.visits, &host, token, index),
         [code] => {
             let mut rng = StdRng::from_entropy();
-            let (reply, visit_info) = {
-                let storage = state.storage.lock().await;
-                entry_visit(
-                    &storage,
-                    &state.visits,
-                    &state.config,
-                    &host,
-                    code,
-                    &mut rng,
-                )
-            };
-            // Record the visit after releasing the lock to avoid blocking the response
-            if let Some((url_id, entry_domain)) = visit_info {
-                let tz_offset = std::env::var("MULTIHOP_TZ_OFFSET_HOURS")
-                    .ok()
-                    .and_then(|s| s.parse::<i32>().ok())
-                    .unwrap_or(8);
-                let day = today_in_tz(tz_offset);
-                let mut storage = state.storage.lock().await;
-                if let Err(e) = storage.record_visit(url_id, &entry_domain, &day) {
-                    tracing::error!("记录访问统计失败：{}", e);
-                }
+            let mut storage = state.storage.lock().await;
+            let (reply, hit) = entry_visit(
+                &storage,
+                &state.visits,
+                &state.config,
+                &host,
+                code,
+                &mut rng,
+            );
+            if let Some(hit) = hit {
+                count_visit(
+                    &mut storage,
+                    &hit,
+                    &headers,
+                    peer.map(|ConnectInfo(addr)| addr),
+                    &DayRanges::now(),
+                );
             }
             reply
         }
         _ => not_found_for(&state, &host).await,
     };
     reply.into_response()
+}
+
+/// A valid entry visit: the host was a pooled entry, the short code matched, and the reply is a
+/// redirect. Only these are counted; transit and exit hops, unknown codes, the admin and static
+/// files never get here.
+struct EntryHit {
+    url_id: i64,
+    /// Root domain of the entry host (`前缀.根域名`)
+    entry_root: String,
+}
+
+/// Count one valid entry visit. The visit is already answered, so a failure here is logged and
+/// dropped: statistics must never stand between a visitor and the target.
+fn count_visit(
+    storage: &mut Storage,
+    hit: &EntryHit,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    ranges: &DayRanges,
+) {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+    let kind = bot_detect::classify(user_agent.as_deref());
+    // only people are tracked as visitors
+    let visitor = if kind == crate::storage::VisitKind::Human {
+        match storage.visitor_salt(ranges) {
+            Ok(salt) => Some(visitor::visitor_id(
+                &salt,
+                visitor::client_ip(headers, peer),
+                user_agent.as_deref().unwrap_or(""),
+            )),
+            Err(e) => {
+                tracing::error!("读取访客盐失败，这次访问只计数、不记访客：{}", e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let record = VisitRecord {
+        url_id: hit.url_id,
+        entry_root: &hit.entry_root,
+        day: &ranges.today,
+        kind,
+        visitor: visitor.as_deref(),
+    };
+    if let Err(e) = storage.record_visit(&record) {
+        tracing::error!("记录浏览统计失败（跳转不受影响）：{}", e);
+    }
 }
 
 /// A path that is neither a short code nor a hop. Entry hosts and unknown hosts say so
@@ -354,7 +359,7 @@ fn is_pooled_entry_host(storage: &Storage, host: &str) -> bool {
 }
 
 /// First step of a visit: `前缀.入口域名/短码`
-/// Returns (Reply, Option<(url_id, entry_domain)>) for visit tracking on successful redirect
+/// The second value is set when the reply is a redirect, which is what makes it a counted visit.
 fn entry_visit<R: Rng>(
     storage: &Storage,
     visits: &VisitStore,
@@ -362,7 +367,7 @@ fn entry_visit<R: Rng>(
     host: &str,
     code: &str,
     rng: &mut R,
-) -> (Reply, Option<(i64, String)>) {
+) -> (Reply, Option<EntryHit>) {
     if !is_pooled_entry_host(storage, host) {
         return (host_not_in_pool(), None);
     }
@@ -417,9 +422,9 @@ fn entry_visit<R: Rng>(
         })
         .collect();
 
-    // Extract entry domain from host (format: prefix.entry_domain)
+    // the host is `前缀.根域名`; statistics are kept per root domain
     let entry_domain = match host.split_once('.') {
-        Some((_, domain)) => domain.to_string(),
+        Some((_, root)) => root.to_string(),
         None => {
             tracing::error!("无法从 host {} 提取入口域名", host);
             return (internal_error(), None);
@@ -428,8 +433,8 @@ fn entry_visit<R: Rng>(
 
     // every layer skipped: straight to the target
     if hostnames.is_empty() {
-        let visit_info = url.id.map(|id| (id, entry_domain));
-        return (Reply::Redirect(url.link), visit_info);
+        let hit = counted(url.id, entry_domain);
+        return (Reply::Redirect(url.link), hit);
     }
 
     let token = VisitStore::new_token(rng);
@@ -464,8 +469,11 @@ fn entry_visit<R: Rng>(
             None,
         );
     }
-    let visit_info = url.id.map(|id| (id, entry_domain));
-    (Reply::Redirect(first_url), visit_info)
+    (Reply::Redirect(first_url), counted(url.id, entry_domain))
+}
+
+fn counted(url_id: Option<i64>, entry_root: String) -> Option<EntryHit> {
+    url_id.map(|url_id| EntryHit { url_id, entry_root })
 }
 
 fn internal_error() -> Reply {

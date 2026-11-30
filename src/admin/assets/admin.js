@@ -553,12 +553,39 @@
     }
   });
 
+  // ---------- 浏览统计页 ----------
+  function initStats() {
+    var root = $('#stats-root');
+    if (!root) { return; }
+    var buttons = $$('.seg-btn[data-mode]');
+    function setMode(mode) {
+      root.dataset.mode = mode;
+      buttons.forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.mode === mode ? 'true' : 'false'); });
+      var body = $('#stats-urls tbody');
+      if (!body) { return; }
+      var rows = $$('tr', body);
+      rows.sort(function (a, b) {
+        var d = Number(b.dataset[mode + '30']) - Number(a.dataset[mode + '30']);
+        return d || Number(a.dataset.i) - Number(b.dataset.i);
+      });
+      rows.forEach(function (r) { body.appendChild(r); });
+    }
+    buttons.forEach(function (b) { b.addEventListener('click', function () { setMode(b.dataset.mode); }); });
+    var filter = $('#stats-category');
+    if (filter) {
+      filter.addEventListener('change', function () {
+        location.href = '/admin/stats' + (filter.value ? '?category=' + encodeURIComponent(filter.value) : '');
+      });
+    }
+  }
+
   // ---------- 启动 ----------
   var inits = {
     domains: initDomains,
     urls: initUrls,
     categories: function () { if ($('#category-form')) { initCategories(); } },
-    monitor: initMonitor
+    monitor: initMonitor,
+    stats: initStats
   };
   if (inits[page]) { inits[page](); }
   if ($('#url-form')) { initUrlForm(); }

@@ -654,3 +654,222 @@ fn request_host_drops_port_case_and_trailing_dot() {
         None
     );
 }
+
+// ---------------------------------------------------------------------------
+// Visit statistics: what is counted, and that counting never stops a redirect
+// ---------------------------------------------------------------------------
+
+const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const FIREFOX: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0";
+
+/// An entry request with the given extra headers
+async fn visit_with(app: &App, path: &str, headers: &[(&str, &str)]) -> Resp {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(header::HOST, ENTRY_HOST);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app
+        .router
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    Resp {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).to_string(),
+    }
+}
+
+async fn stats_now(app: &App) -> crate::storage::PeriodStats {
+    app.storage
+        .lock()
+        .await
+        .visit_stats(&DayRanges::now())
+        .unwrap()
+        .total
+}
+
+#[tokio::test]
+async fn a_valid_entry_visit_counts_once_and_people_and_crawlers_count_apart() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    let path = format!("/{}", code);
+    for _ in 0..3 {
+        let reply = visit_with(&app, &path, &[("user-agent", BROWSER)]).await;
+        assert_eq!(reply.status, StatusCode::FOUND);
+    }
+    for _ in 0..2 {
+        visit_with(&app, &path, &[("user-agent", "curl/8.4.0")]).await;
+    }
+    // no User-Agent at all is a crawler too
+    visit_with(&app, &path, &[]).await;
+    visit_with(
+        &app,
+        &path,
+        &[("user-agent", "Mozilla/5.0 (compatible; Googlebot/2.1)")],
+    )
+    .await;
+
+    let total = stats_now(&app).await;
+    assert_eq!((total.today.human, total.today.bot), (3, 4));
+    assert_eq!(total.today.total(), 7);
+    assert_eq!(total.last_7_days.total(), 7);
+    assert_eq!(total.last_30_days.total(), 7);
+    let stats = app
+        .storage
+        .lock()
+        .await
+        .visit_stats(&DayRanges::now())
+        .unwrap();
+    // counted per entry root domain
+    assert_eq!(stats.by_entry["entry1.com"].today.total(), 7);
+}
+
+#[tokio::test]
+async fn not_found_hops_unknown_hosts_and_admin_pages_are_not_counted() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+
+    // unknown short code
+    let missing = visit_with(&app, "/nosuchcode", &[("user-agent", BROWSER)]).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    // a host that is not in the pools
+    let stranger = get(&app, "go.nowhere.com", &format!("/{}", code)).await;
+    assert_eq!(stranger.status, StatusCode::NOT_FOUND);
+    // a path that is not a code
+    get(&app, ENTRY_HOST, "/a/b/c").await;
+    // the admin
+    get(&app, ENTRY_HOST, "/admin/login").await;
+    assert_eq!(stats_now(&app).await.last_30_days.total(), 0);
+
+    // one real visit counts once; walking the chain adds nothing
+    let entry = visit_with(&app, &format!("/{}", code), &[("user-agent", BROWSER)]).await;
+    assert_eq!(entry.status, StatusCode::FOUND);
+    let mut location = entry.location().to_string();
+    for _ in 0..4 {
+        let hop = follow(&app, &location).await;
+        match hop
+            .body
+            .split("location.replace(\"")
+            .nth(1)
+            .map(|s| s.split('"').next().unwrap().replace("\\u0026", "&"))
+        {
+            Some(next) if next.starts_with("https://") && next.contains("/_hop/") => {
+                location = next
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(stats_now(&app).await.today.total(), 1);
+}
+
+#[tokio::test]
+async fn one_visitor_is_counted_once_a_day_however_often_they_come() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    let path = format!("/{}", code);
+    let a = [
+        ("user-agent", BROWSER),
+        ("cf-connecting-ip", "198.51.100.1"),
+    ];
+    for _ in 0..3 {
+        visit_with(&app, &path, &a).await;
+    }
+    let today = stats_now(&app).await.today;
+    assert_eq!((today.human, today.visitors), (3, 1));
+
+    // another address, then another User-Agent: each is a different visitor
+    visit_with(
+        &app,
+        &path,
+        &[
+            ("user-agent", BROWSER),
+            ("cf-connecting-ip", "198.51.100.2"),
+        ],
+    )
+    .await;
+    visit_with(
+        &app,
+        &path,
+        &[
+            ("user-agent", FIREFOX),
+            ("cf-connecting-ip", "198.51.100.1"),
+        ],
+    )
+    .await;
+    let today = stats_now(&app).await.today;
+    assert_eq!((today.human, today.visitors), (5, 3));
+
+    // crawlers are visits but never visitors
+    visit_with(
+        &app,
+        &path,
+        &[
+            ("user-agent", "curl/8.4.0"),
+            ("cf-connecting-ip", "198.51.100.9"),
+        ],
+    )
+    .await;
+    let today = stats_now(&app).await.today;
+    assert_eq!((today.bot, today.visitors), (1, 3));
+}
+
+#[tokio::test]
+async fn the_visitor_comes_from_cf_connecting_ip_and_never_from_x_forwarded_for() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    let path = format!("/{}", code);
+    // same Cloudflare address, a different forged X-Forwarded-For each time: one visitor
+    for forged in ["203.0.113.1", "203.0.113.2", "203.0.113.3"] {
+        visit_with(
+            &app,
+            &path,
+            &[
+                ("user-agent", BROWSER),
+                ("cf-connecting-ip", "198.51.100.1"),
+                ("x-forwarded-for", forged),
+            ],
+        )
+        .await;
+    }
+    assert_eq!(stats_now(&app).await.today.visitors, 1);
+    // different Cloudflare addresses behind one forged X-Forwarded-For: two visitors
+    for real in ["198.51.100.5", "198.51.100.6"] {
+        visit_with(
+            &app,
+            &path,
+            &[
+                ("user-agent", BROWSER),
+                ("cf-connecting-ip", real),
+                ("x-forwarded-for", "203.0.113.1"),
+            ],
+        )
+        .await;
+    }
+    assert_eq!(stats_now(&app).await.today.visitors, 3);
+}
+
+#[tokio::test]
+async fn a_failing_statistics_write_does_not_stop_the_redirect() {
+    let app = standard_app();
+    let code = create_url_via_admin(&app, url_body(serde_json::json!({}))).await;
+    let path = format!("/{}", code);
+    let before = visit_with(&app, &path, &[("user-agent", BROWSER)]).await;
+    app.storage.lock().await.drop_visit_tables_for_test();
+    let after = visit_with(&app, &path, &[("user-agent", BROWSER)]).await;
+    assert_eq!(after.status, StatusCode::FOUND);
+    assert_eq!(after.status, before.status);
+    let (host, route) = split_location(after.location());
+    assert!(root_of(&host).starts_with("transit"), "{}", host);
+    assert!(route.starts_with("/_hop/"));
+    // and the chain still opens
+    assert_eq!(follow(&app, after.location()).await.status, StatusCode::OK);
+}

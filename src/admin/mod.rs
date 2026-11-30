@@ -3,6 +3,8 @@ pub mod handlers;
 mod pages;
 mod plugins;
 mod routes;
+mod stats;
+mod stats_templates;
 mod templates;
 #[cfg(test)]
 mod tests;

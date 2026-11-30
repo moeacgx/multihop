@@ -1407,3 +1407,144 @@ textarea.form-control {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ========== 浏览统计 ========== */
+
+.seg {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--mh-line);
+  border-radius: var(--mh-radius-ctl);
+  background: var(--mh-surface);
+}
+.seg-btn {
+  min-height: 36px;
+  padding: 6px 18px;
+  border: 0;
+  font-size: 14px;
+  color: var(--mh-text-2);
+  background: transparent;
+  cursor: pointer;
+}
+.seg-btn + .seg-btn {
+  border-left: 1px solid var(--mh-line);
+}
+.seg-btn[aria-pressed='true'] {
+  font-weight: 600;
+  color: var(--mh-primary);
+  background: var(--mh-primary-tint-strong);
+}
+.seg-btn:focus-visible {
+  outline: 2px solid var(--mh-primary);
+  outline-offset: -2px;
+}
+.table th.num,
+.table td.num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.table tfoot td {
+  font-weight: 700;
+  color: var(--mh-text);
+  background: #fafbfc;
+  border-top: 1px solid var(--mh-line);
+  border-bottom: 0;
+}
+#stats-root .table {
+  min-width: 560px;
+}
+#stats-root .m-human,
+#stats-root .m-all,
+#stats-root .m-bot {
+  display: none;
+}
+#stats-root[data-mode='human'] span.m-human,
+#stats-root[data-mode='all'] span.m-all,
+#stats-root[data-mode='bot'] span.m-bot {
+  display: inline;
+}
+#stats-root[data-mode='human'] small.m-human {
+  display: block;
+}
+.stat-card-wide {
+  grid-column: 1 / -1;
+}
+.stat-value small {
+  margin-left: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--mh-text-3);
+}
+.stats-note {
+  padding: 4px 4px 20px;
+}
+.stats-note .sub {
+  margin: 0 0 4px;
+}
+
+/* 短链列表的“今日真人 / 近 7 天真人”列：表头允许换行，列不再把表格撑出卡片 */
+.table thead th.th-people {
+  min-width: 5.5em;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+/* 浏览统计：入口地址在窄屏下收进名称下面，数字不用横向滚动就能看到 */
+.addr-m {
+  display: none;
+}
+@media (max-width: 640px) {
+  #stats-root .table {
+    min-width: 0;
+  }
+  #stats-root .table > :not(caption) > * > * {
+    padding: 10px 8px;
+  }
+  #stats-root .col-addr {
+    display: none;
+  }
+  #stats-root .addr-m {
+    display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.35;
+    color: var(--mh-text-3);
+    word-break: break-all;
+  }
+}
+
+/* 短链列表的人数列：桌面宽度下表头最多两行 */
+.table thead th.th-people {
+  min-width: 8.5em;
+}
+@media (max-width: 640px) {
+  /* 这一列在窄屏下要横向滚动才看得到，表头不能因为换行把整行撑高 */
+  .table thead th.th-people {
+    white-space: nowrap;
+  }
+  /* 浏览统计：入口域名可以折行，四个数字列都留在卡片里 */
+  #stats-root .table td:first-child {
+    white-space: normal;
+  }
+  #stats-root .cell-name {
+    word-break: break-all;
+  }
+  #stats-root .table th.num,
+  #stats-root .table td.num {
+    padding: 10px 6px;
+  }
+}
+
+@media (max-width: 640px) {
+  /* 入口域名在窄屏下尽量一行放下，不在单词中间断开 */
+  #stats-root .cell-name {
+    font-size: 11px;
+    word-break: normal;
+  }
+  #stats-root .table td:first-child {
+    padding-left: 12px;
+    padding-right: 4px;
+  }
+}

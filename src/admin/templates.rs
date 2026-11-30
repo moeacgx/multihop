@@ -1,9 +1,11 @@
 //! Server-rendered HTML of the admin pages. All text is Chinese. Every value that comes from
 //! the database or the request goes through `esc` before it reaches the page.
 
+use std::collections::HashMap;
+
 use crate::admin::handlers::{CategoryView, DomainView, UrlView};
 use crate::admin::plugins::{CloudflareConfigView, CloudflareDomainView, MonitorJob};
-use crate::storage::{MonitorCheck, SwitchesRecord};
+use crate::storage::{Bucket, MonitorCheck, SwitchesRecord};
 
 // Official Tabler assets (vendor)
 pub const TABLER_CSS: &str = include_str!("assets/vendor/tabler/tabler.min.css");
@@ -35,6 +37,7 @@ const MENU: [(&str, &str, &str, &str); 8] = [
     ("domains", "/admin/domains", "域名池", "world"),
     ("urls", "/admin/urls", "短链", "link"),
     ("categories", "/admin/categories", "分类", "folder"),
+    ("stats", "/admin/stats", "浏览统计", "chart-bar"),
     ("switches", "/admin/switches", "全局开关", "toggle-left"),
     ("monitor", "/admin/monitor", "拨测监测", "radar"),
     (
@@ -43,7 +46,6 @@ const MENU: [(&str, &str, &str, &str); 8] = [
         "Cloudflare",
         "brand-cloudflare",
     ),
-    ("stats", "/admin/stats", "浏览统计", "chart-line"),
 ];
 
 /// The page frame: white sidebar + content
@@ -289,6 +291,8 @@ pub struct OverviewData<'a> {
     pub switches: &'a SwitchesRecord,
     pub checks: &'a [MonitorCheck],
     pub cloudflare_ready: bool,
+    pub visits_today: Bucket,
+    pub visits_yesterday: Bucket,
 }
 
 pub fn dashboard_body(data: &OverviewData) -> String {
@@ -333,6 +337,16 @@ pub fn dashboard_body(data: &OverviewData) -> String {
     html.push_str(&format!(
         "<a href=\"/admin/categories\" class=\"stat-card\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-folder\"/></svg>分类</div><div class=\"stat-value\">{}</div><div class=\"stat-hint\">全部分类</div></a>",
         data.category_count
+    ));
+    // 今日浏览：主数字是真人，点进去看统计页
+    let (today, yesterday) = (&data.visits_today, &data.visits_yesterday);
+    html.push_str(&format!(
+        "<a href=\"/admin/stats\" class=\"stat-card stat-card-wide\"><div class=\"stat-label\"><svg class=\"icon\"><use href=\"#icon-eye\"/></svg>今日浏览</div><div class=\"stat-value\">{}<small>真人</small></div><div class=\"stat-hint\">总 {} · 蜘蛛 {}</div><div class=\"stat-hint\">昨日真人 {} · 总 {}</div></a>",
+        today.human,
+        today.total(),
+        today.bot,
+        yesterday.human,
+        yesterday.total()
     ));
     html.push_str("</div></div>");
 
@@ -491,7 +505,13 @@ pub fn domains_body(domains: &[DomainView]) -> String {
 // Short links
 // ============================================================================
 
-pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<i64>) -> String {
+/// `visits` holds, per short link, the people of today and of the last 7 days
+pub fn urls_body(
+    urls: &[UrlView],
+    categories: &[CategoryView],
+    current: Option<i64>,
+    visits: &HashMap<i64, (i64, i64)>,
+) -> String {
     let mut options = format!(
         "<option value=\"\"{}>全部分类</option>",
         if current.is_none() { " selected" } else { "" }
@@ -520,7 +540,7 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
         html.push_str("<div class=\"card-body\"><div class=\"empty-state\"><div class=\"empty-state-icon\"><svg class=\"icon\"><use href=\"#icon-link-off\"/></svg></div><div class=\"empty-state-title\">还没有短链</div><div class=\"empty-state-text\">点上面的「新建短链」创建第一条。</div></div></div></div>");
         return html;
     }
-    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>名称</th><th>最终访问地址</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
+    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>名称</th><th>最终访问地址</th><th class=\"th-people\">今日真人 / 近 7 天真人</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
     for u in urls {
         let cats = if u.categories.is_empty() {
             "<span class=\"sub\">未分类</span>".to_string()
@@ -543,13 +563,17 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
             .map(|n| format!("<span class=\"sub d-block\">{}</span>", esc(n)))
             .unwrap_or_default();
         html.push_str(&format!(
-            "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
+            "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td class=\"nowrap\">{seen}</td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
              <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
             id = u.id,
             name_attr = esc(&u.name),
             name = esc(&u.name),
             note = note,
             short = short_link_cell(u),
+            seen = {
+                let (today, week) = visits.get(&u.id).copied().unwrap_or((0, 0));
+                format!("{} / {}", today, week)
+            },
             link = esc(&u.link),
             link_short = if u.link.len() > 60 { format!("{}...", &u.link[..57]) } else { esc(&u.link) },
             layers = u.transit_layers,
@@ -1015,174 +1039,4 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
         html.push_str("</tbody></table></div></div>");
     }
     html
-}
-
-pub fn stats_body() -> String {
-    r#"<div class="page-wrapper">
-<div class="container-xl">
-<div class="page-header">
-<div class="row align-items-center">
-<div class="col"><h2>浏览统计</h2></div>
-</div>
-</div>
-</div>
-<div class="page-body">
-<div class="container-xl">
-
-<div class="row row-deck row-cards">
-<div class="col-sm-6 col-lg-4">
-<div class="card">
-<div class="card-body">
-<div class="text-truncate">
-<h3 class="card-title">今日浏览</h3>
-<div class="h1 mt-3" id="today-count">加载中…</div>
-</div>
-</div>
-</div>
-</div>
-<div class="col-sm-6 col-lg-4">
-<div class="card">
-<div class="card-body">
-<div class="text-truncate">
-<h3 class="card-title">昨日浏览</h3>
-<div class="h1 mt-3" id="yesterday-count">加载中…</div>
-</div>
-</div>
-</div>
-</div>
-</div>
-
-<div class="row row-deck row-cards mt-3">
-<div class="col-12">
-<div class="card">
-<div class="card-header">
-<h3 class="card-title">按入口域名统计</h3>
-</div>
-<div class="card-body">
-<div class="table-responsive">
-<table class="table table-sm">
-<thead>
-<tr>
-<th>入口域名</th>
-<th class="text-center">今日</th>
-<th class="text-center">昨天</th>
-<th class="text-center">近 7 天</th>
-<th class="text-center">近 30 天</th>
-</tr>
-</thead>
-<tbody id="entry-stats-tbody">
-<tr><td colspan="5" class="text-center text-muted">加载中…</td></tr>
-</tbody>
-</table>
-</div>
-</div>
-</div>
-</div>
-
-<div class="row row-deck row-cards mt-3">
-<div class="col-12">
-<div class="card">
-<div class="card-header">
-<h3 class="card-title">按短链统计</h3>
-<div class="form-text">排序：近 30 天浏览数倒序</div>
-</div>
-<div class="card-body">
-<div class="table-responsive">
-<table class="table table-sm">
-<thead>
-<tr>
-<th>短链名称</th>
-<th>入口域名</th>
-<th class="text-center">今日</th>
-<th class="text-center">昨天</th>
-<th class="text-center">近 7 天</th>
-<th class="text-center">近 30 天</th>
-</tr>
-</thead>
-<tbody id="url-stats-tbody">
-<tr><td colspan="6" class="text-center text-muted">加载中…</td></tr>
-</tbody>
-</table>
-</div>
-</div>
-</div>
-</div>
-
-<div class="row mt-3">
-<div class="col-12">
-<p class="text-muted small">注：「近 7 天」和「近 30 天」包含今天。计数口径为有效入口访问。</p>
-</div>
-</div>
-
-</div>
-</div>
-</div>
-
-<script>
-(async () => {
-  try {
-    const entryRes = await fetch('/admin/api/stats/entries');
-    const entryStats = await entryRes.json();
-    if (Array.isArray(entryStats) && entryStats.length > 0) {
-      const today = entryStats[0].today;
-      const yesterday = entryStats[0].yesterday;
-      document.getElementById('today-count').textContent = today;
-      document.getElementById('yesterday-count').textContent = yesterday;
-
-      const tbody = document.getElementById('entry-stats-tbody');
-      tbody.innerHTML = '';
-      for (const row of entryStats) {
-        tbody.appendChild(Object.assign(document.createElement('tr'), {
-          innerHTML: `
-            <td>${esc(row.entry_domain)}</td>
-            <td class="text-center">${row.today}</td>
-            <td class="text-center">${row.yesterday}</td>
-            <td class="text-center">${row.last_7_days}</td>
-            <td class="text-center">${row.last_30_days}</td>
-          `
-        }));
-      }
-    }
-  } catch (err) {
-    console.error('加载入口统计失败:', err);
-  }
-
-  try {
-    const urlRes = await fetch('/admin/api/stats/urls');
-    const urlStats = await urlRes.json();
-    if (Array.isArray(urlStats)) {
-      const tbody = document.getElementById('url-stats-tbody');
-      tbody.innerHTML = '';
-      if (urlStats.length === 0) {
-        tbody.appendChild(Object.assign(document.createElement('tr'), {
-          innerHTML: '<td colspan="6" class="text-center text-muted">暂无数据</td>'
-        }));
-      } else {
-        for (const row of urlStats) {
-          tbody.appendChild(Object.assign(document.createElement('tr'), {
-            innerHTML: `
-              <td>${esc(row.url_name)}</td>
-              <td>${esc(row.entry_domain)}</td>
-              <td class="text-center">${row.today}</td>
-              <td class="text-center">${row.yesterday}</td>
-              <td class="text-center">${row.last_7_days}</td>
-              <td class="text-center">${row.last_30_days}</td>
-            `
-          }));
-        }
-      }
-    }
-  } catch (err) {
-    console.error('加载短链统计失败:', err);
-  }
-})();
-
-function esc(s) {
-  const div = document.createElement('div');
-  div.textContent = s;
-  return div.innerHTML;
-}
-</script>
-"#
-    .to_string()
 }

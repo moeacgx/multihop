@@ -8,6 +8,7 @@ use axum::{
     Form,
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 use tower_sessions::Session;
 
 use crate::admin::handlers::{
@@ -15,9 +16,12 @@ use crate::admin::handlers::{
     AppState, SESSION_USER_KEY,
 };
 use crate::admin::plugins::{cloudflare_overview, MonitorJob};
+use crate::admin::stats::build_stats;
+use crate::admin::stats_templates;
 use crate::admin::templates::{self, esc, OverviewData};
 use crate::admin::AdminError;
 use crate::core::Core;
+use crate::stats::DayRanges;
 use crate::storage::{DomainPool, StorageError};
 
 async fn current_user(session: &Session) -> Option<String> {
@@ -151,6 +155,7 @@ pub async fn dashboard(State(state): State<AppState>, session: Session) -> Respo
         let domains = build_domain_views(storage, None)?;
         let switches = storage.get_switches()?;
         let checks = storage.recent_monitor_checks(10)?;
+        let visits = storage.visit_stats(&DayRanges::now())?;
         let data = OverviewData {
             domains: &domains,
             url_count: storage.list_urls()?.len(),
@@ -158,6 +163,8 @@ pub async fn dashboard(State(state): State<AppState>, session: Session) -> Respo
             switches: &switches,
             checks: &checks,
             cloudflare_ready: cloudflare_overview(storage)?.config.ready,
+            visits_today: visits.total.today,
+            visits_yesterday: visits.total.yesterday,
         };
         Ok(templates::dashboard_body(&data))
     })
@@ -189,7 +196,19 @@ pub async fn urls(
         let storage = core.storage();
         let categories = build_category_views(storage)?;
         let urls = build_url_views(storage, &public, query.category)?;
-        Ok(templates::urls_body(&urls, &categories, query.category))
+        // (people today, people in the last 7 days) of each short link
+        let visits: HashMap<i64, (i64, i64)> = storage
+            .visit_stats(&DayRanges::now())?
+            .by_url
+            .into_iter()
+            .map(|(id, s)| (id, (s.today.human, s.last_7_days.human)))
+            .collect();
+        Ok(templates::urls_body(
+            &urls,
+            &categories,
+            query.category,
+            &visits,
+        ))
     })
     .await
 }
@@ -307,9 +326,21 @@ pub async fn cloudflare(State(state): State<AppState>, session: Session) -> Resp
     .await
 }
 
-pub async fn stats(State(state): State<AppState>, session: Session) -> Response {
-    render_page(&state, &session, "stats", "浏览统计", |_core| {
-        Ok(templates::stats_body())
+pub async fn stats(
+    State(state): State<AppState>,
+    session: Session,
+    Query(query): Query<UrlsQuery>,
+) -> Response {
+    let public = state.public.clone();
+    render_page(&state, &session, "stats", "浏览统计", move |core| {
+        let storage = core.storage();
+        let categories = build_category_views(storage)?;
+        let view = build_stats(storage, &public, query.category)?;
+        Ok(stats_templates::stats_body(
+            &view,
+            &categories,
+            query.category,
+        ))
     })
     .await
 }
