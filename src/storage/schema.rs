@@ -106,6 +106,7 @@ pub fn initialize_schema(conn: &Connection) -> SqlResult<()> {
             failed_step TEXT,
             last_error TEXT,
             ns_records TEXT,
+            ssl_mode TEXT,
             FOREIGN KEY (root_domain) REFERENCES root_domains(root_domain) ON DELETE CASCADE
         )",
         [],
@@ -158,11 +159,12 @@ pub fn init_plugin_tables(conn: &Connection) -> SqlResult<()> {
 /// Databases created before the failure-state columns existed get them added in place;
 /// the rows they already hold are kept.
 fn migrate_cloudflare_metadata(conn: &Connection) -> SqlResult<()> {
-    const COLUMNS: [(&str, &str); 4] = [
+    const COLUMNS: [(&str, &str); 5] = [
         ("status", "TEXT NOT NULL DEFAULT 'unknown'"),
         ("failed_step", "TEXT"),
         ("last_error", "TEXT"),
         ("ns_records", "TEXT"),
+        ("ssl_mode", "TEXT"),
     ];
     let mut existing: Vec<String> = Vec::new();
     {

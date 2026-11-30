@@ -115,6 +115,10 @@ pub fn create_admin_router(state: AppState) -> Router {
             "/admin/api/plugins/cloudflare/add",
             post(plugins::cloudflare_add),
         )
+        .route(
+            "/admin/api/plugins/cloudflare/domains/:domain/ssl-flexible",
+            post(plugins::cloudflare_ssl_flexible),
+        )
         // Plugin management
         .route("/admin/plugins", get(pages::plugins))
         .route("/admin/api/plugins", get(plugin_api::list_plugins))

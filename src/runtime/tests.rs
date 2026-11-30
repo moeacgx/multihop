@@ -39,13 +39,12 @@ fn core_with(
     storage: Storage,
     vendor: MockVendor,
     cloudflare: &MockClient,
-    certs: &std::path::Path,
+    _certs: &std::path::Path,
 ) -> Core {
     let config = CloudflareConfig {
         api_token: "test-token".into(),
         account_id: "acc".into(),
         source_ip: "203.0.113.7".parse().unwrap(),
-        cert_dir: certs.to_path_buf(),
     };
     Core::with_storage(
         storage,
@@ -89,7 +88,7 @@ fn cloudflare_is_off_and_names_every_missing_variable() {
         PluginStatus::Disabled(reason) => {
             assert!(reason.contains("CLOUDFLARE_ACCOUNT_ID"));
             assert!(reason.contains("MULTIHOP_SOURCE_IP"));
-            assert!(reason.contains("MULTIHOP_CERT_DIR"));
+            assert!(!reason.contains("MULTIHOP_CERT_DIR"));
             assert!(!reason.contains("CLOUDFLARE_API_TOKEN"));
         }
         other => panic!("{:?}", other),
@@ -262,6 +261,7 @@ fn cloudflare_pass_does_not_bring_back_a_domain_whose_delete_failed() {
             failed_step: None,
             last_error: Some("boom".to_string()),
             ns_records: vec![],
+            ssl_mode: None,
         })
         .unwrap();
     let mock = MockClient::new();
@@ -337,14 +337,12 @@ fn core_with_env(env: Vec<(String, String)>, storage: Storage, mock: &MockClient
     Mutex::new(Core::with_storage(storage, host))
 }
 
-fn save_cloudflare_settings(core: &Mutex<Core>, token: &str, certs: &std::path::Path) {
+fn save_cloudflare_settings(core: &Mutex<Core>, token: &str) {
     let mut guard = lock(core);
-    let certs = certs.to_string_lossy().to_string();
     for (key, value) in [
         ("CLOUDFLARE_API_TOKEN", token),
         ("CLOUDFLARE_ACCOUNT_ID", "acc"),
         ("MULTIHOP_SOURCE_IP", "203.0.113.7"),
-        ("MULTIHOP_CERT_DIR", certs.as_str()),
     ] {
         guard
             .set_plugin_setting("cloudflare", key, Some(value))
@@ -377,7 +375,7 @@ fn cloudflare_round_skips_without_configuration_and_uses_new_values_next_round()
     assert!(run.skipped && run.summary.contains("配置不完整"));
 
     // saved in the admin: the very next round runs, no restart, no rebuild
-    save_cloudflare_settings(&core, "admin-token", &cert_dir("cf-settings-new"));
+    save_cloudflare_settings(&core, "admin-token");
     let summary = cloudflare_round(&core).expect("配置完整后这一轮要运行");
     assert_eq!(summary.pooled, 1);
     assert_eq!(last_token(&mock), "admin-token");
@@ -399,7 +397,7 @@ fn stopped_plugin_skips_every_round_until_it_is_started_again() {
     let mock = MockClient::new();
     mock.add_zone("new.com", "active");
     let core = core_with_env(Vec::new(), storage, &mock);
-    save_cloudflare_settings(&core, "tok", &cert_dir("cf-stopped"));
+    save_cloudflare_settings(&core, "tok");
 
     lock(&core)
         .storage_mut()
@@ -425,15 +423,10 @@ fn stopped_plugin_skips_every_round_until_it_is_started_again() {
 
 #[test]
 fn clearing_an_admin_setting_falls_back_to_the_environment_variable() {
-    let certs = cert_dir("cf-fallback");
     let env = vec![
         ("CLOUDFLARE_API_TOKEN".to_string(), "env-token".to_string()),
         ("CLOUDFLARE_ACCOUNT_ID".to_string(), "acc".to_string()),
         ("MULTIHOP_SOURCE_IP".to_string(), "203.0.113.7".to_string()),
-        (
-            "MULTIHOP_CERT_DIR".to_string(),
-            certs.to_string_lossy().to_string(),
-        ),
     ];
     let mut storage = Storage::in_memory().unwrap();
     storage

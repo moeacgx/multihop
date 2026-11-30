@@ -43,7 +43,7 @@ fn status_label(status: DnsAndCertStatus) -> &'static str {
     match status {
         DnsAndCertStatus::Success => "success",
         DnsAndCertStatus::DnsFailed => "dns_failed",
-        DnsAndCertStatus::CertFailed => "cert_failed",
+        DnsAndCertStatus::SslFailed => "ssl_failed",
         DnsAndCertStatus::NsNotSwitched => "ns_not_switched",
         DnsAndCertStatus::ConfigError => "config_error",
     }
@@ -84,14 +84,9 @@ fn merged_metadata(
     status: &str,
 ) -> CloudflareMetadata {
     let old = existing.filter(|m| m.zone_id == zone_id);
-    let (old_at, old_wildcard, old_cert, old_key) = match old {
-        Some(m) => (
-            m.at_record_id,
-            m.wildcard_record_id,
-            m.cert_path,
-            m.cert_key_path,
-        ),
-        None => (None, None, None, None),
+    let (old_at, old_wildcard, old_ssl) = match old {
+        Some(m) => (m.at_record_id, m.wildcard_record_id, m.ssl_mode),
+        None => (None, None, None),
     };
     CloudflareMetadata {
         root_domain: res.root_domain.clone(),
@@ -100,12 +95,15 @@ fn merged_metadata(
         wildcard_record_id: res.wildcard_record_id.clone().or(old_wildcard),
         cert_configured: res.cert_configured,
         ns_switched: res.ns_switched,
-        cert_path: res.cert_path.clone().or(old_cert),
-        cert_key_path: res.key_path.clone().or(old_key),
+        // there is no origin certificate any more: the legacy columns stay empty
+        cert_path: None,
+        cert_key_path: None,
         status: status.to_string(),
         failed_step: res.failed_step.map(|s| s.label().to_string()),
         last_error: res.reason.clone(),
         ns_records: res.ns_records.clone().unwrap_or_default(),
+        // a retry that did not reach the SSL step keeps what was confirmed before
+        ssl_mode: res.ssl_mode.clone().or(old_ssl),
     }
 }
 
@@ -160,6 +158,38 @@ impl Core {
             });
         }
         outcome
+    }
+
+    /// Set the SSL mode of an already connected root domain to flexible and read it back.
+    /// Nothing else is redone (no zone, record or certificate step); on success the stored SSL
+    /// mode is updated. The error is Chinese text for the admin.
+    pub fn set_cloudflare_ssl_flexible(&mut self, root_domain: &str) -> Result<(), String> {
+        let meta = match self.storage.get_cloudflare_metadata(root_domain) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return Err("这个域名还没有接入 Cloudflare，请先接入".to_string()),
+            Err(e) => return Err(format!("读取接入状态失败：{}", e)),
+        };
+        if let Err(e) = self
+            .plugin_host
+            .cloudflare()
+            .set_ssl_flexible(&meta.zone_id)
+        {
+            return Err(match e {
+                crate::plugins::CloudflareError::InvalidConfig(_) => {
+                    "Cloudflare 的配置还没有填完整，请先补齐 API 令牌、账号 ID 和源站 IP"
+                        .to_string()
+                }
+                crate::plugins::CloudflareError::ApiError(m) => {
+                    format!("Cloudflare 接口出错：{}", m)
+                }
+                other => other.to_string(),
+            });
+        }
+        let mut updated = meta;
+        updated.ssl_mode = Some("flexible".to_string());
+        self.storage
+            .save_cloudflare_metadata(updated)
+            .map_err(|e| format!("Cloudflare 已改为灵活模式，但保存结果失败：{}", e))
     }
 
     /// Batch add: every root domain is judged on its own, results come back in input order

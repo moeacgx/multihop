@@ -86,7 +86,7 @@ impl CloudflarePlugin {
     /// Delete the `@` and `*` records that were written for a root domain, by the IDs the core
     /// kept in storage. A record that Cloudflare no longer has counts as deleted. Whatever could
     /// not be deleted comes back in `DeleteOutcome` so the core keeps its ID for a retry.
-    /// The zone itself, the origin certificate and the local files are left alone.
+    /// The zone itself and its SSL mode are left alone.
     pub fn delete_domain(
         &self,
         zone_id: &str,

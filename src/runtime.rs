@@ -19,8 +19,7 @@ use tokio::task::JoinHandle;
 use crate::core::Core;
 pub use crate::plugins::ENV_BOCE_API_KEY;
 use crate::plugins::{
-    DnsAndCertStatus, PluginHost, PluginSettings, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR,
-    ENV_SOURCE_IP,
+    DnsAndCertStatus, PluginHost, PluginSettings, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_SOURCE_IP,
 };
 use crate::storage::{DomainPool, Storage};
 
@@ -63,7 +62,7 @@ pub fn monitor_status(get: impl Fn(&str) -> Option<String>) -> PluginStatus {
 }
 
 pub fn cloudflare_status(get: impl Fn(&str) -> Option<String>) -> PluginStatus {
-    let missing: Vec<&str> = [ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP, ENV_CERT_DIR]
+    let missing: Vec<&str> = [ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP]
         .into_iter()
         .filter(|name| !is_set(&get, name))
         .collect();
@@ -157,7 +156,7 @@ fn status_zh(status: DnsAndCertStatus) -> &'static str {
     match status {
         DnsAndCertStatus::Success => "成功",
         DnsAndCertStatus::DnsFailed => "DNS 步骤失败",
-        DnsAndCertStatus::CertFailed => "证书步骤失败",
+        DnsAndCertStatus::SslFailed => "SSL 步骤失败",
         DnsAndCertStatus::NsNotSwitched => "NS 还没切换",
         DnsAndCertStatus::ConfigError => "配置有误",
     }
@@ -188,7 +187,10 @@ pub fn cloudflare_pass(core: &Mutex<Core>) -> CloudflareSummary {
     for domain in pending {
         let outcome = lock(core).add_cloudflare_domain(&domain);
         if outcome.pooled {
-            tracing::info!("Cloudflare：{} 已完成 DNS 和证书，入池", domain);
+            tracing::info!(
+                "Cloudflare：{} 已完成 DNS、SSL 模式和边缘证书，入池",
+                domain
+            );
             summary.pooled += 1;
         } else if outcome.status == DnsAndCertStatus::NsNotSwitched {
             let ns = outcome.ns_records.unwrap_or_default().join("、");

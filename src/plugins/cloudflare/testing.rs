@@ -18,8 +18,11 @@ pub struct MockState {
     pub fail_get_zone: HashSet<String>,
     pub fail_create_zone: bool,
     pub fail_create_record_names: HashSet<String>,
-    pub fail_origin_cert: bool,
     pub fail_ssl: bool,
+    /// What Cloudflare reports when the SSL mode is read back after the change
+    pub ssl_readback: String,
+    /// SSL mode per zone ID, as last set
+    pub ssl_modes: HashMap<String, String>,
     pub edge_active: bool,
     pub fail_delete_ids: HashSet<String>,
     /// What `verify_token` answers (None: the token is fine)
@@ -53,8 +56,9 @@ impl MockClient {
             fail_get_zone: HashSet::new(),
             fail_create_zone: false,
             fail_create_record_names: HashSet::new(),
-            fail_origin_cert: false,
             fail_ssl: false,
+            ssl_readback: "flexible".to_string(),
+            ssl_modes: HashMap::new(),
             edge_active: true,
             fail_delete_ids: HashSet::new(),
             verify_error: None,
@@ -206,32 +210,26 @@ impl HttpClient for MockClient {
         Ok(())
     }
 
-    fn issue_origin_certificate(
-        &self,
-        hostnames: &[String],
-        _csr_pem: &str,
-        _token: &str,
-    ) -> Result<String, CloudflareError> {
+    fn set_ssl_mode_flexible(&self, zone_id: &str, _token: &str) -> Result<(), CloudflareError> {
         let mut state = self.state();
         state
             .calls
-            .push(format!("issue_origin_certificate {}", hostnames.join(",")));
-        if state.fail_origin_cert {
-            return Err(CloudflareError::CertificateFailed(
-                "origin CA refused".to_string(),
-            ));
-        }
-        Ok("-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n".to_string())
-    }
-
-    fn set_ssl_mode_strict(&self, zone_id: &str, _token: &str) -> Result<(), CloudflareError> {
-        let mut state = self.state();
-        state.calls.push(format!("set_ssl_mode_strict {}", zone_id));
+            .push(format!("set_ssl_mode_flexible {}", zone_id));
         if state.fail_ssl {
             return Err(CloudflareError::CertificateFailed(
-                "ssl setting refused".to_string(),
+                "设置 SSL 模式没有成功：Cloudflare 拒绝了这次修改".to_string(),
             ));
         }
+        if state.ssl_readback != "flexible" {
+            let reported = state.ssl_readback.clone();
+            return Err(CloudflareError::CertificateFailed(format!(
+                "读回 SSL 模式：Cloudflare 回报的 SSL 模式是 {}，不是灵活（flexible）",
+                reported
+            )));
+        }
+        state
+            .ssl_modes
+            .insert(zone_id.to_string(), "flexible".to_string());
         Ok(())
     }
 

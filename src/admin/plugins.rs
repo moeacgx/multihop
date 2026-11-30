@@ -20,10 +20,10 @@ use crate::admin::{storage_error_message, AdminError};
 use crate::plugins::{DnsAndCertStatus, PluginSettings};
 use crate::storage::{DomainPool, MonitorCheck};
 
-use crate::plugins::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
+use crate::plugins::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_SOURCE_IP};
 use crate::runtime::ENV_BOCE_API_KEY;
 
-const CLOUDFLARE_ENV: [&str; 4] = [ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP, ENV_CERT_DIR];
+const CLOUDFLARE_ENV: [&str; 3] = [ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP];
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -297,7 +297,7 @@ pub struct CloudflareVariable {
 }
 
 fn cloudflare_config_view(settings: &PluginSettings) -> CloudflareConfigView {
-    let labels = ["API 令牌", "账号 ID", "源站地址", "证书存放目录"];
+    let labels = ["API 令牌", "账号 ID", "源站地址"];
     let mut problems = Vec::new();
     let variables: Vec<CloudflareVariable> = CLOUDFLARE_ENV
         .iter()
@@ -341,7 +341,8 @@ pub fn cf_status_label(code: &str) -> &'static str {
     match code {
         "success" => "已成功",
         "dns_failed" => "解析记录失败",
-        "cert_failed" => "证书失败",
+        // `cert_failed` is the old name of `ssl_failed`; rows saved before the rename still show
+        "ssl_failed" | "cert_failed" => "SSL 或证书失败",
         "ns_not_switched" => "等待切换 NS",
         "config_error" => "配置有误",
         "in_progress" => "处理中",
@@ -356,7 +357,8 @@ pub fn cf_step_label(step: &str) -> String {
         "zone" => "Zone",
         "@ record" => "@ 记录",
         "* record" => "* 记录",
-        "origin certificate" => "源站证书",
+        // rows saved by the old flow may still name this step
+        "origin certificate" => "旧流程的证书步骤",
         "SSL mode" => "SSL 模式",
         "edge certificate" => "边缘证书",
         other => other,
@@ -380,6 +382,10 @@ pub struct CloudflareDomainView {
     pub wildcard_record: bool,
     pub cert_configured: bool,
     pub ns_switched: bool,
+    /// The SSL mode Cloudflare confirmed; empty for domains connected in the strict days
+    pub ssl_mode: Option<String>,
+    /// Connected to Cloudflare but the SSL mode is not flexible: the page offers the button
+    pub needs_flexible: bool,
 }
 
 pub fn build_cloudflare_domains(
@@ -412,6 +418,13 @@ pub fn build_cloudflare_domains(
                     .unwrap_or(false),
                 cert_configured: meta.map(|m| m.cert_configured).unwrap_or(false),
                 ns_switched: meta.map(|m| m.ns_switched).unwrap_or(false),
+                ssl_mode: meta.and_then(|m| m.ssl_mode.clone()),
+                // connected to Cloudflare, not waiting for a delete retry, SSL mode not confirmed as flexible
+                needs_flexible: meta
+                    .map(|m| {
+                        m.status != "delete_failed" && m.ssl_mode.as_deref() != Some("flexible")
+                    })
+                    .unwrap_or(false),
                 root_domain: d.root_domain,
             }
         })
@@ -463,7 +476,7 @@ fn status_code(status: DnsAndCertStatus) -> &'static str {
     match status {
         DnsAndCertStatus::Success => "success",
         DnsAndCertStatus::DnsFailed => "dns_failed",
-        DnsAndCertStatus::CertFailed => "cert_failed",
+        DnsAndCertStatus::SslFailed => "ssl_failed",
         DnsAndCertStatus::NsNotSwitched => "ns_not_switched",
         DnsAndCertStatus::ConfigError => "config_error",
     }
@@ -473,7 +486,7 @@ fn add_result(outcome: crate::core::CloudflareAddOutcome) -> CloudflareAddResult
     let code = status_code(outcome.status);
     let step = outcome.failed_step.map(|s| cf_step_label(s.label()));
     let message = if outcome.pooled {
-        "DNS 和证书都已就绪，已进入域名池".to_string()
+        "DNS、SSL 模式和边缘证书都已就绪，已进入域名池".to_string()
     } else {
         match outcome.status {
             DnsAndCertStatus::NsNotSwitched => {
@@ -487,9 +500,9 @@ fn add_result(outcome: crate::core::CloudflareAddOutcome) -> CloudflareAddResult
                 "解析记录这一步失败（{}），没有入池，修好后可以重试",
                 step.clone().unwrap_or_else(|| "Zone".to_string())
             ),
-            DnsAndCertStatus::CertFailed => format!(
-                "证书这一步失败（{}），没有入池，修好后可以重试",
-                step.clone().unwrap_or_else(|| "证书".to_string())
+            DnsAndCertStatus::SslFailed => format!(
+                "{}这一步失败，没有入池，修好后可以重试",
+                step.clone().unwrap_or_else(|| "SSL 模式".to_string())
             ),
             DnsAndCertStatus::Success => {
                 "Cloudflare 一侧已成功，但保存结果失败，没有入池".to_string()
@@ -547,4 +560,39 @@ pub async fn cloudflare_add(
         })
         .await?;
     Ok(Json(results))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SslFlexibleResult {
+    pub root_domain: String,
+    pub ssl_mode: String,
+    pub message: String,
+}
+
+/// Set the SSL mode of one connected root domain to flexible and read it back. Only the SSL mode
+/// is touched: no zone, record or certificate step is redone. A failure comes back as a Chinese
+/// reason and the stored state stays as it was.
+pub async fn cloudflare_ssl_flexible(
+    _auth: Authed,
+    State(state): State<AppState>,
+    axum::extract::Path(domain): axum::extract::Path<String>,
+) -> Result<Json<SslFlexibleResult>, AdminError> {
+    let domain = domain.trim().to_string();
+    let result = state
+        .with_core(move |core| {
+            core.storage().get_domain(&domain)?;
+            core.set_cloudflare_ssl_flexible(&domain)
+                .map_err(|reason| {
+                    tracing::warn!("Cloudflare：{} 改为灵活模式失败：{}", domain, reason);
+                    AdminError::Conflict(reason)
+                })?;
+            tracing::info!("Cloudflare：{} 的 SSL 模式已改为灵活", domain);
+            Ok(SslFlexibleResult {
+                message: format!("{} 的 SSL 模式已改为灵活，并已读回确认", domain),
+                root_domain: domain,
+                ssl_mode: "flexible".to_string(),
+            })
+        })
+        .await?;
+    Ok(Json(result))
 }

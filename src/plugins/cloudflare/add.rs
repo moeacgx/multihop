@@ -1,14 +1,17 @@
-//! The add flow: zone, proxied @ and *, origin certificate, SSL mode, edge certificate.
+//! The add flow: zone, proxied @ and *, SSL mode flexible, edge certificate.
+//!
+//! The SSL mode is flexible: visitors reach Cloudflare over HTTPS, Cloudflare reaches the
+//! origin over HTTP on port 80, so the origin needs no certificate and nothing is written to
+//! local disk.
 //!
 //! Every step is idempotent, so a retry after a partial failure continues where the last attempt
-//! stopped: an existing zone and matching records are reused, an already issued origin
-//! certificate is kept, and the SSL mode and edge certificate are only set or read.
-//! `on_progress` is called after every step that wrote something, with everything written so
-//! far, so the caller can persist it before a later step can fail.
+//! stopped: an existing zone and matching records are reused, and the SSL mode and edge
+//! certificate are only set or read. `on_progress` is called after every step that wrote
+//! something, with everything written so far, so the caller can persist it before a later step
+//! can fail.
 
 use std::net::IpAddr;
 
-use super::cert::{cert_files_for, generate_csr, origin_cert_exists, write_origin_cert, CertFiles};
 use super::config::CloudflareConfig;
 use super::plugin::{validate_root_domain, CloudflarePlugin};
 use super::types::{AddStep, CloudflareError, DnsAndCertStatus, DnsRecord, OperationResult};
@@ -25,7 +28,7 @@ impl CloudflarePlugin {
         root_domain: &str,
         on_progress: &mut dyn FnMut(&OperationResult),
     ) -> OperationResult {
-        use DnsAndCertStatus::{CertFailed, DnsFailed, NsNotSwitched};
+        use DnsAndCertStatus::{DnsFailed, NsNotSwitched, SslFailed};
 
         let mut res = OperationResult::new(root_domain);
         if let Err(e) = validate_root_domain(root_domain) {
@@ -73,50 +76,49 @@ impl CloudflarePlugin {
             Err(e) => return res.fail(DnsFailed, AddStep::WildcardRecord, e),
         }
 
-        // 3. origin certificate for the root domain and *.root domain, kept on local disk
-        let files = cert_files_for(&cfg.cert_dir, root_domain);
-        if !origin_cert_exists(&files) {
-            if let Err(e) = self.issue_origin_cert(&cfg, root_domain, &files) {
-                return res.fail(CertFailed, AddStep::OriginCert, e);
-            }
+        // 3. SSL mode flexible; the client reads the value back and fails unless it is flexible
+        if let Err(e) = self.http.set_ssl_mode_flexible(&zone.zone_id, token) {
+            return res.fail(SslFailed, AddStep::SslMode, e);
         }
-        res.cert_path = Some(files.cert_path.to_string_lossy().into_owned());
-        res.key_path = Some(files.key_path.to_string_lossy().into_owned());
+        res.ssl_mode = Some("flexible".to_string());
         on_progress(&res);
 
-        // 4. SSL mode Full (strict)
-        if let Err(e) = self.http.set_ssl_mode_strict(&zone.zone_id, token) {
-            return res.fail(CertFailed, AddStep::SslMode, e);
-        }
-
-        // 5. NS switch is judged by the zone status only (active / pending), never by DNS lookups.
+        // 4. NS switch is judged by the zone status only (active / pending), never by DNS lookups.
         //    Cloudflare issues the edge certificate after activation, so nothing more can be
         //    checked until the name servers have been switched.
         if !zone.is_active() {
             res.status = NsNotSwitched;
-            res.reason = Some(
-                "zone is pending: switch the name servers at the registrar to the ones returned, then add the domain again"
-                    .to_string(),
-            );
+            res.reason =
+                Some("Zone 还没有生效：请到域名注册商把 NS 改成返回的地址，再重新接入".to_string());
             return res;
         }
 
-        // 6. the universal edge certificate must cover the root and the first-level wildcard and be active
+        // 5. the universal edge certificate must cover the root and the first-level wildcard and be
+        //    active: visitors still reach Cloudflare over HTTPS
         let hostnames = [root_domain.to_string(), wildcard];
-        match self.http.edge_certificate_active(&zone.zone_id, &hostnames, token) {
+        match self
+            .http
+            .edge_certificate_active(&zone.zone_id, &hostnames, token)
+        {
             Ok(true) => {}
             Ok(false) => {
                 return res.fail(
-                    CertFailed,
+                    SslFailed,
                     AddStep::EdgeCert,
-                    "universal certificate for the root and the wildcard is not active yet; try again later",
+                    "通用证书还没有覆盖根域名和 *.根域名，或还没有生效，请稍后重试",
                 )
             }
-            Err(e) => return res.fail(CertFailed, AddStep::EdgeCert, e),
+            Err(e) => return res.fail(SslFailed, AddStep::EdgeCert, e),
         }
         res.cert_configured = true;
         on_progress(&res);
         res
+    }
+
+    /// Set the SSL mode of an existing zone to flexible and read it back. Nothing else is touched.
+    pub fn set_ssl_flexible(&self, zone_id: &str) -> Result<(), CloudflareError> {
+        let cfg = self.config()?;
+        self.http.set_ssl_mode_flexible(zone_id, &cfg.api_token)
     }
 
     /// Reuse the record when it already exists exactly as we need it (same address type, address
@@ -148,21 +150,5 @@ impl CloudflarePlugin {
             "{} already has a different record ({} {} proxied={}); not overwriting it",
             name, other.record_type, other.content, other.proxied
         )))
-    }
-
-    fn issue_origin_cert(
-        &self,
-        cfg: &CloudflareConfig,
-        root_domain: &str,
-        files: &CertFiles,
-    ) -> Result<(), CloudflareError> {
-        // The key pair is generated here; Origin CA only signs the CSR, so the private key
-        // never leaves this machine.
-        let generated = generate_csr(root_domain)?;
-        let hostnames = vec![root_domain.to_string(), format!("*.{}", root_domain)];
-        let cert_pem =
-            self.http
-                .issue_origin_certificate(&hostnames, &generated.csr_pem, &cfg.api_token)?;
-        write_origin_cert(files, &cert_pem, &generated.key_pem)
     }
 }

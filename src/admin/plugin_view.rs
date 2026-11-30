@@ -11,8 +11,7 @@ use serde::Serialize;
 use crate::core::Core;
 use crate::plugins::settings::mask_secret;
 use crate::plugins::{
-    PluginSettings, Source, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_BOCE_API_KEY, ENV_CERT_DIR,
-    ENV_SOURCE_IP,
+    PluginSettings, Source, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_BOCE_API_KEY, ENV_SOURCE_IP,
 };
 use crate::runtime::{ENV_CLOUDFLARE_INTERVAL, PLUGIN_CLOUDFLARE, PLUGIN_MONITOR};
 
@@ -26,11 +25,11 @@ pub struct FieldSpec {
     pub required: bool,
 }
 
-pub const CLOUDFLARE_FIELDS: [FieldSpec; 5] = [
+pub const CLOUDFLARE_FIELDS: [FieldSpec; 4] = [
     FieldSpec {
         key: ENV_API_TOKEN,
         label: "API 令牌",
-        hint: "在 Cloudflare 的「我的个人资料 → API 令牌」创建，要有 Zone、DNS 和 Origin CA 的编辑权限",
+        hint: "在 Cloudflare 的「我的个人资料 → API 令牌」创建，要有 Zone、DNS 和 Zone 设置（SSL）的编辑权限",
         secret: true,
         numeric: false,
         required: true,
@@ -47,14 +46,6 @@ pub const CLOUDFLARE_FIELDS: [FieldSpec; 5] = [
         key: ENV_SOURCE_IP,
         label: "源站 IP",
         hint: "被代理的 @ 和 * 记录指向的地址，IPv4 或 IPv6",
-        secret: false,
-        numeric: false,
-        required: true,
-    },
-    FieldSpec {
-        key: ENV_CERT_DIR,
-        label: "证书目录",
-        hint: "源站证书和私钥的存放位置，必须是绝对路径",
         secret: false,
         numeric: false,
         required: true,
@@ -87,7 +78,7 @@ pub const PLUGINS: [(&str, &str, &str); 2] = [
     (
         PLUGIN_CLOUDFLARE,
         "Cloudflare",
-        "接入 DNS 和证书，两步都成功根域名才入池",
+        "接入 DNS，SSL 设为灵活模式并确认边缘证书，都成功根域名才入池",
     ),
 ];
 

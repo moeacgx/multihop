@@ -434,6 +434,7 @@
 
     // ----- Cloudflare -----
     'cf-add-one': function (el) { cloudflareAdd([el.closest('tr').dataset.domain], el); },
+    'cf-ssl-flexible': function (el) { cloudflareSslFlexible(el.closest('tr').dataset.domain, el); },
     'cf-add-selected': function (el) {
       var list = checkedDomains($('#cf-card'));
       if (!list.length) { toast('请先勾选要接入的域名', 'err'); return; }
@@ -718,10 +719,28 @@
       icon: '#icon-cloud',
       subject: list.length === 1 ? list[0] : '已选 ' + list.length + ' 个域名',
       items: list.length === 1 ? null : list,
-      message: '将写入 @ 和 * 解析记录并配置证书。这可能需要几十秒，开始后请不要关闭页面。',
+      message: '将写入 @ 和 * 解析记录，把 SSL 设为灵活模式并确认边缘证书。这可能需要几十秒，开始后请不要关闭页面。',
       confirmText: '开始接入'
     }).then(function (yes) {
       if (yes) { runCloudflareAdd(list, button); }
+    });
+  }
+
+  function cloudflareSslFlexible(domain, button) {
+    askConfirm({
+      title: '改为灵活模式',
+      icon: '#icon-shield-check',
+      subject: domain,
+      message: '只会把这个域名的 SSL 模式改为灵活（flexible）并读回确认，不会重做 Zone、记录和证书步骤。改完后 Cloudflare 用 HTTP 的 80 端口回源，回源这一段没有加密。',
+      confirmText: '改为灵活模式'
+    }).then(function (yes) {
+      if (!yes) { return; }
+      busy(button, true);
+      api('POST', '/admin/api/plugins/cloudflare/domains/' + encodeURIComponent(domain) + '/ssl-flexible').then(function (res) {
+        busy(button, false);
+        flash(res.message);
+        location.reload();
+      }, function (err) { busy(button, false); fail(err); });
     });
   }
 
@@ -904,10 +923,6 @@
 
   function pluginValidateForm(form) {
     clearErrors(form);
-    var dir = form.elements.MULTIHOP_CERT_DIR;
-    if (dir && dir.value.trim() && !/^([\\/]|[A-Za-z]:[\\/])/.test(dir.value.trim())) {
-      setError(dir, '证书目录必须是绝对路径，例如 /var/lib/multihop/certs');
-    }
     var gap = form.elements.MULTIHOP_CLOUDFLARE_SYNC_SECS;
     if (gap && gap.value.trim()) {
       var text = gap.value.trim();

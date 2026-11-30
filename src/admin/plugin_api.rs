@@ -18,7 +18,7 @@ use crate::admin::plugin_view::{
     all_cards, build_fields, fields_for, plugin_card, FieldView, PluginCard,
 };
 use crate::admin::AdminError;
-use crate::plugins::{ENV_CERT_DIR, ENV_SOURCE_IP};
+use crate::plugins::ENV_SOURCE_IP;
 use crate::runtime::{ENV_CLOUDFLARE_INTERVAL, MIN_CLOUDFLARE_INTERVAL_SECS, PLUGIN_CLOUDFLARE};
 
 fn unknown_plugin() -> AdminError {
@@ -56,13 +56,6 @@ pub fn validate_settings(
             ENV_SOURCE_IP => {
                 if value.parse::<IpAddr>().is_err() {
                     errors.push(format!("源站 IP「{}」不是合法的 IPv4 或 IPv6 地址", value));
-                    continue;
-                }
-            }
-            ENV_CERT_DIR => {
-                // a rooted path counts too, so `/var/lib/certs` is accepted on every system
-                if !(std::path::Path::new(value).is_absolute() || value.starts_with('/')) {
-                    errors.push(format!("证书目录「{}」必须是绝对路径", value));
                     continue;
                 }
             }

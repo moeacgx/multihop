@@ -1,16 +1,16 @@
-//! Cloudflare plugin configuration. Everything comes from environment variables; nothing is
-//! stored in the repository.
+//! Cloudflare plugin configuration. It comes from the admin settings or environment variables;
+//! nothing is stored in the repository. Only the API token, the account ID and the origin IP
+//! are required: the SSL mode is flexible, so the origin needs no certificate. An old
+//! `MULTIHOP_CERT_DIR` is not read and does no harm.
 
 use std::fmt;
 use std::net::IpAddr;
-use std::path::PathBuf;
 
 use super::types::CloudflareError;
 
 pub const ENV_API_TOKEN: &str = "CLOUDFLARE_API_TOKEN";
 pub const ENV_ACCOUNT_ID: &str = "CLOUDFLARE_ACCOUNT_ID";
 pub const ENV_SOURCE_IP: &str = "MULTIHOP_SOURCE_IP";
-pub const ENV_CERT_DIR: &str = "MULTIHOP_CERT_DIR";
 
 #[derive(Clone)]
 pub struct CloudflareConfig {
@@ -18,8 +18,6 @@ pub struct CloudflareConfig {
     pub account_id: String,
     /// Origin address the proxied @ and * records point at
     pub source_ip: IpAddr,
-    /// Directory for origin certificates and private keys (one sub-directory per root domain)
-    pub cert_dir: PathBuf,
 }
 
 impl fmt::Debug for CloudflareConfig {
@@ -28,7 +26,6 @@ impl fmt::Debug for CloudflareConfig {
             .field("api_token", &"<redacted>")
             .field("account_id", &self.account_id)
             .field("source_ip", &self.source_ip)
-            .field("cert_dir", &self.cert_dir)
             .finish()
     }
 }
@@ -55,7 +52,6 @@ impl CloudflareConfig {
         let api_token = read(ENV_API_TOKEN);
         let account_id = read(ENV_ACCOUNT_ID);
         let source_ip = read(ENV_SOURCE_IP);
-        let cert_dir = read(ENV_CERT_DIR);
         if !missing.is_empty() {
             return Err(CloudflareError::InvalidConfig(format!(
                 "missing environment variables: {}",
@@ -72,7 +68,6 @@ impl CloudflareConfig {
             api_token,
             account_id,
             source_ip,
-            cert_dir: PathBuf::from(cert_dir),
         })
     }
 
@@ -96,17 +91,27 @@ mod tests {
     }
 
     #[test]
-    fn reads_all_variables() {
+    fn three_variables_are_enough() {
         let cfg = CloudflareConfig::from_lookup(lookup(&[
             (ENV_API_TOKEN, "tok"),
             (ENV_ACCOUNT_ID, "acc"),
             (ENV_SOURCE_IP, "203.0.113.7"),
-            (ENV_CERT_DIR, "/var/lib/multihop/certs"),
         ]))
         .unwrap();
         assert_eq!(cfg.api_token, "tok");
         assert_eq!(cfg.record_type(), "A");
-        assert_eq!(cfg.cert_dir, PathBuf::from("/var/lib/multihop/certs"));
+    }
+
+    #[test]
+    fn a_leftover_certificate_directory_is_ignored() {
+        let cfg = CloudflareConfig::from_lookup(lookup(&[
+            (ENV_API_TOKEN, "tok"),
+            (ENV_ACCOUNT_ID, "acc"),
+            (ENV_SOURCE_IP, "203.0.113.7"),
+            ("MULTIHOP_CERT_DIR", "relative/not-absolute"),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.account_id, "acc");
     }
 
     #[test]
@@ -115,20 +120,29 @@ mod tests {
             (ENV_API_TOKEN, "tok"),
             (ENV_ACCOUNT_ID, "acc"),
             (ENV_SOURCE_IP, "2001:db8::1"),
-            (ENV_CERT_DIR, "certs"),
         ]))
         .unwrap();
         assert_eq!(cfg.record_type(), "AAAA");
     }
 
     #[test]
-    fn lists_every_missing_variable() {
+    fn lists_every_missing_variable_and_never_the_certificate_directory() {
         let err = CloudflareConfig::from_lookup(lookup(&[(ENV_API_TOKEN, "tok")])).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(ENV_ACCOUNT_ID));
         assert!(msg.contains(ENV_SOURCE_IP));
-        assert!(msg.contains(ENV_CERT_DIR));
+        assert!(!msg.contains("MULTIHOP_CERT_DIR"));
         assert!(!msg.contains(ENV_API_TOKEN));
+
+        for (given, gone) in [
+            ((ENV_ACCOUNT_ID, "acc"), ENV_API_TOKEN),
+            ((ENV_SOURCE_IP, "1.2.3.4"), ENV_API_TOKEN),
+        ] {
+            let msg = CloudflareConfig::from_lookup(lookup(&[given]))
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains(gone));
+        }
     }
 
     #[test]
@@ -137,7 +151,6 @@ mod tests {
             (ENV_API_TOKEN, "secret-token"),
             (ENV_ACCOUNT_ID, "acc"),
             (ENV_SOURCE_IP, "not-an-ip"),
-            (ENV_CERT_DIR, "certs"),
         ]))
         .unwrap_err();
         assert!(err.to_string().contains(ENV_SOURCE_IP));
@@ -146,7 +159,6 @@ mod tests {
             api_token: "secret-token".into(),
             account_id: "acc".into(),
             source_ip: "1.2.3.4".parse().unwrap(),
-            cert_dir: PathBuf::from("certs"),
         };
         assert!(!format!("{:?}", cfg).contains("secret-token"));
     }
