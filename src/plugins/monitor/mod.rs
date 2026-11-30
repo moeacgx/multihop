@@ -10,6 +10,11 @@ pub use types::{DomainColor, ProvinceResult};
 use vendor::MonitorVendor;
 
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::settings::PluginSettings;
+
+pub const ENV_BOCE_API_KEY: &str = "BOCE_API_KEY";
 
 /// Monitor plugin reports domain color and reason
 /// Does not decide whether a domain can participate in extraction
@@ -24,10 +29,16 @@ impl MonitorPlugin {
         Self { vendor }
     }
 
-    /// Create monitor plugin with default vendor
-    /// In production, reads credentials from environment variables
+    /// Create monitor plugin with default vendor. The API key is read at every call: the
+    /// admin setting first, then the environment variable `BOCE_API_KEY`.
     pub fn new() -> Self {
-        Self::with_vendor(Box::new(vendor::BoceVendor::new()))
+        Self::with_settings(PluginSettings::new())
+    }
+
+    /// The real vendor, reading its key from the given settings
+    pub fn with_settings(settings: PluginSettings) -> Self {
+        let key = Arc::new(move || settings.lookup(ENV_BOCE_API_KEY));
+        Self::with_vendor(Box::new(vendor::BoceVendor::new(key)))
     }
 
     /// Check a root domain and return (color, reason)

@@ -6,8 +6,10 @@
 //!   timer. The add flow is repeatable, so a domain whose NS is not switched yet is simply
 //!   tried again until Cloudflare reports the zone active.
 //!
-//! A plugin whose credentials are missing is not started. The server still starts and the log
-//! says which plugin is off and why.
+//! Both timers always start. Every round first reads the current state: a plugin that the admin
+//! has stopped, or whose configuration is missing, skips the round and the log says why. The
+//! configuration is read at every round (admin settings, then environment variables), so a
+//! change saved in the admin is used by the next round without a restart.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,15 +17,18 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use crate::core::Core;
+pub use crate::plugins::ENV_BOCE_API_KEY;
 use crate::plugins::{
-    DnsAndCertStatus, PluginHost, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP,
+    DnsAndCertStatus, PluginHost, PluginSettings, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR,
+    ENV_SOURCE_IP,
 };
 use crate::storage::{DomainPool, Storage};
 
 /// The core that the plugin tasks report to. It has its own storage connection.
 pub type SharedCore = Arc<Mutex<Core>>;
 
-pub const ENV_BOCE_API_KEY: &str = "BOCE_API_KEY";
+pub const PLUGIN_MONITOR: &str = "monitor";
+pub const PLUGIN_CLOUDFLARE: &str = "cloudflare";
 pub const ENV_MONITOR_INTERVAL: &str = "MULTIHOP_MONITOR_INTERVAL_SECS";
 pub const ENV_CLOUDFLARE_INTERVAL: &str = "MULTIHOP_CLOUDFLARE_SYNC_SECS";
 
@@ -31,7 +36,7 @@ pub const ENV_CLOUDFLARE_INTERVAL: &str = "MULTIHOP_CLOUDFLARE_SYNC_SECS";
 const DEFAULT_MONITOR_INTERVAL_SECS: u64 = 3600;
 const MIN_MONITOR_INTERVAL_SECS: u64 = 60;
 const DEFAULT_CLOUDFLARE_INTERVAL_SECS: u64 = 600;
-const MIN_CLOUDFLARE_INTERVAL_SECS: u64 = 30;
+pub const MIN_CLOUDFLARE_INTERVAL_SECS: u64 = 30;
 
 const POOLS: [DomainPool; 3] = [DomainPool::Entry, DomainPool::Transit, DomainPool::Exit];
 
@@ -51,7 +56,7 @@ pub fn monitor_status(get: impl Fn(&str) -> Option<String>) -> PluginStatus {
         PluginStatus::Enabled
     } else {
         PluginStatus::Disabled(format!(
-            "未设置环境变量 {}，域名颜色不会更新（没有上报的域名按正常处理）",
+            "未设置拨测接口密钥（后台设置或环境变量 {}），域名颜色不会更新（没有上报的域名按正常处理）",
             ENV_BOCE_API_KEY
         ))
     }
@@ -64,7 +69,7 @@ pub fn cloudflare_status(get: impl Fn(&str) -> Option<String>) -> PluginStatus {
         .collect();
     if !missing.is_empty() {
         return PluginStatus::Disabled(format!(
-            "缺少环境变量 {}，新添加的根域名不会入池，也就不会被抽到",
+            "缺少配置 {}（后台设置或环境变量），新添加的根域名不会入池，也就不会被抽到",
             missing.join("、")
         ));
     }
@@ -210,9 +215,14 @@ pub fn cloudflare_pass(core: &Mutex<Core>) -> CloudflareSummary {
     summary
 }
 
-fn interval_from_env(name: &str, default: u64, min: u64) -> Duration {
-    let secs = match std::env::var(name) {
-        Ok(v) if !v.trim().is_empty() => match v.trim().parse::<u64>() {
+fn interval_from_settings(
+    settings: &PluginSettings,
+    name: &str,
+    default: u64,
+    min: u64,
+) -> Duration {
+    let secs = match settings.lookup(name) {
+        Some(v) => match v.trim().parse::<u64>() {
             Ok(n) if n >= min => n,
             _ => {
                 tracing::warn!(
@@ -225,98 +235,156 @@ fn interval_from_env(name: &str, default: u64, min: u64) -> Duration {
                 default
             }
         },
-        _ => default,
+        None => default,
     };
     Duration::from_secs(secs)
 }
 
-/// Run `pass` on a blocking thread every `interval`, starting at once. The plugins use blocking
-/// HTTP clients, so they must stay off the async worker threads.
+fn monitor_interval(settings: &PluginSettings) -> Duration {
+    interval_from_settings(
+        settings,
+        ENV_MONITOR_INTERVAL,
+        DEFAULT_MONITOR_INTERVAL_SECS,
+        MIN_MONITOR_INTERVAL_SECS,
+    )
+}
+
+fn cloudflare_interval(settings: &PluginSettings) -> Duration {
+    interval_from_settings(
+        settings,
+        ENV_CLOUDFLARE_INTERVAL,
+        DEFAULT_CLOUDFLARE_INTERVAL_SECS,
+        MIN_CLOUDFLARE_INTERVAL_SECS,
+    )
+}
+
+/// Whether a round may run now: the admin has not stopped the plugin and its configuration is
+/// complete. A round that may not run is logged and remembered for the plugin page.
+fn round_allowed(
+    core: &Mutex<Core>,
+    plugin: &str,
+    label: &str,
+    status_of: fn(&PluginSettings) -> PluginStatus,
+) -> bool {
+    let (enabled, settings) = {
+        let core = lock(core);
+        (
+            core.plugin_enabled(plugin),
+            core.plugin_host().settings().clone(),
+        )
+    };
+    if !enabled {
+        tracing::info!("{}插件已在后台停用，这一轮跳过", label);
+        settings.record_run(plugin, true, true, "插件已停用，这一轮跳过");
+        return false;
+    }
+    if let PluginStatus::Disabled(reason) = status_of(&settings) {
+        tracing::warn!("{}插件配置不完整，这一轮跳过：{}", label, reason);
+        settings.record_run(
+            plugin,
+            false,
+            true,
+            format!("配置不完整，这一轮跳过：{}", reason),
+        );
+        return false;
+    }
+    true
+}
+
+fn monitor_status_now(settings: &PluginSettings) -> PluginStatus {
+    monitor_status(|name| settings.lookup(name))
+}
+
+fn cloudflare_status_now(settings: &PluginSettings) -> PluginStatus {
+    cloudflare_status(|name| settings.lookup(name))
+}
+
+/// One timer round of the monitor: `None` when it was skipped
+pub fn monitor_round(core: &Mutex<Core>) -> Option<MonitorSummary> {
+    if !round_allowed(core, PLUGIN_MONITOR, "拨测监测", monitor_status_now) {
+        return None;
+    }
+    let summary = monitor_pass(core);
+    tracing::info!(
+        "拨测一轮完成：上报 {} 个，失败 {} 个",
+        summary.reported,
+        summary.failed
+    );
+    let settings = lock(core).plugin_host().settings().clone();
+    settings.record_run(
+        PLUGIN_MONITOR,
+        summary.failed == 0,
+        false,
+        format!("上报 {} 个，失败 {} 个", summary.reported, summary.failed),
+    );
+    Some(summary)
+}
+
+/// One timer round of the Cloudflare plugin: `None` when it was skipped
+pub fn cloudflare_round(core: &Mutex<Core>) -> Option<CloudflareSummary> {
+    if !round_allowed(core, PLUGIN_CLOUDFLARE, "Cloudflare", cloudflare_status_now) {
+        return None;
+    }
+    let summary = cloudflare_pass(core);
+    let text = if summary == CloudflareSummary::default() {
+        "没有待处理的根域名".to_string()
+    } else {
+        tracing::info!(
+            "Cloudflare 一轮完成：入池 {} 个，等待切换 NS {} 个，失败 {} 个",
+            summary.pooled,
+            summary.waiting_for_ns,
+            summary.failed
+        );
+        format!(
+            "入池 {} 个，等待切换 NS {} 个，失败 {} 个",
+            summary.pooled, summary.waiting_for_ns, summary.failed
+        )
+    };
+    let settings = lock(core).plugin_host().settings().clone();
+    settings.record_run(PLUGIN_CLOUDFLARE, summary.failed == 0, false, text);
+    Some(summary)
+}
+
+/// Run `round` on a blocking thread, then wait the interval that is current at that moment, and
+/// repeat; the first round runs at once. The plugins use blocking HTTP clients, so they must
+/// stay off the async worker threads. The interval is read again after every round, so a new
+/// value saved in the admin is used from the next wait on.
 fn spawn_periodic<T, F>(
     name: &'static str,
-    interval: Duration,
+    interval_of: fn(&PluginSettings) -> Duration,
     core: SharedCore,
-    pass: F,
+    round: F,
 ) -> JoinHandle<()>
 where
     T: Send + 'static,
     F: Fn(&Mutex<Core>) -> T + Send + Sync + Clone + 'static,
 {
+    let settings = lock(&core).plugin_host().settings().clone();
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticker.tick().await;
             let core = core.clone();
-            let pass = pass.clone();
-            if let Err(e) = tokio::task::spawn_blocking(move || pass(&core)).await {
+            let round = round.clone();
+            if let Err(e) = tokio::task::spawn_blocking(move || round(&core)).await {
                 tracing::error!("{} 的定时任务异常退出：{}", name, e);
             }
+            tokio::time::sleep(interval_of(&settings)).await;
         }
     })
 }
 
-/// Start the plugin timers. Returns the handles of the tasks that were started; a plugin that
-/// is not configured is reported in the log and not started.
+/// Start the plugin timers. Both always start; a round of a plugin that is stopped or not
+/// configured is skipped and logged.
 pub fn start_plugins(core: SharedCore) -> Vec<JoinHandle<()>> {
-    let env = |name: &str| std::env::var(name).ok();
-    let mut handles = Vec::new();
-
-    match monitor_status(env) {
-        PluginStatus::Enabled => {
-            let interval = interval_from_env(
-                ENV_MONITOR_INTERVAL,
-                DEFAULT_MONITOR_INTERVAL_SECS,
-                MIN_MONITOR_INTERVAL_SECS,
-            );
-            tracing::info!(
-                "拨测监测插件已启用，每 {} 秒探测一轮已入池的根域名",
-                interval.as_secs()
-            );
-            handles.push(spawn_periodic(
-                "拨测监测",
-                interval,
-                core.clone(),
-                |c| {
-                    let summary = monitor_pass(c);
-                    tracing::info!(
-                        "拨测一轮完成：上报 {} 个，失败 {} 个",
-                        summary.reported,
-                        summary.failed
-                    );
-                },
-            ));
-        }
-        PluginStatus::Disabled(reason) => tracing::warn!("拨测监测插件未启用：{}", reason),
-    }
-
-    match cloudflare_status(env) {
-        PluginStatus::Enabled => {
-            let interval = interval_from_env(
-                ENV_CLOUDFLARE_INTERVAL,
-                DEFAULT_CLOUDFLARE_INTERVAL_SECS,
-                MIN_CLOUDFLARE_INTERVAL_SECS,
-            );
-            tracing::info!(
-                "Cloudflare 插件已启用，每 {} 秒处理一次还没入池的根域名",
-                interval.as_secs()
-            );
-            handles.push(spawn_periodic("Cloudflare", interval, core, |c| {
-                let summary = cloudflare_pass(c);
-                if summary != CloudflareSummary::default() {
-                    tracing::info!(
-                        "Cloudflare 一轮完成：入池 {} 个，等待切换 NS {} 个，失败 {} 个",
-                        summary.pooled,
-                        summary.waiting_for_ns,
-                        summary.failed
-                    );
-                }
-            }));
-        }
-        PluginStatus::Disabled(reason) => tracing::warn!("Cloudflare 插件未启用：{}", reason),
-    }
-
-    handles
+    let settings = lock(&core).plugin_host().settings().clone();
+    tracing::info!(
+        "拨测监测插件定时任务已启动，每 {} 秒一轮；Cloudflare 插件每 {} 秒一轮（间隔可在后台改）",
+        monitor_interval(&settings).as_secs(),
+        cloudflare_interval(&settings).as_secs()
+    );
+    vec![
+        spawn_periodic("拨测监测", monitor_interval, core.clone(), monitor_round),
+        spawn_periodic("Cloudflare", cloudflare_interval, core, cloudflare_round),
+    ]
 }
 
 #[cfg(test)]

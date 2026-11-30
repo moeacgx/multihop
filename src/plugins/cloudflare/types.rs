@@ -149,7 +149,37 @@ pub struct DnsRecord {
 
 /// HTTP client trait so the plugin logic can be tested without real requests.
 /// `RealHttpClient` (client.rs) implements it against the Cloudflare v4 API; tests use a mock.
+/// Why a token check failed. The raw answer of Cloudflare is not kept: it is not shown to the
+/// admin and could carry details that do not belong in a page or a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    NoToken,
+    /// The request did not reach Cloudflare (network, DNS, timeout)
+    Network,
+    /// Cloudflare answered but does not accept the token
+    Rejected,
+    /// Cloudflare accepts the token but it is not active (expired or disabled)
+    Inactive,
+    /// The answer was not what the API documents
+    Unexpected,
+}
+
+impl VerifyError {
+    pub fn message(self) -> &'static str {
+        match self {
+            VerifyError::NoToken => "还没有设置 API 令牌",
+            VerifyError::Network => "连不上 Cloudflare，请检查服务器的网络",
+            VerifyError::Rejected => "Cloudflare 不接受这个令牌，请检查令牌是否填对",
+            VerifyError::Inactive => "令牌已过期或被停用，请在 Cloudflare 重新生成",
+            VerifyError::Unexpected => "Cloudflare 返回了无法识别的内容，请稍后再试",
+        }
+    }
+}
+
 pub trait HttpClient: Send + Sync {
+    /// Check the token. https://developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/
+    fn verify_token(&self, token: &str) -> Result<(), VerifyError>;
+
     /// Look a zone up by name. https://developers.cloudflare.com/api/resources/zones/methods/list/
     fn get_zone(&self, domain: &str, token: &str) -> Result<Option<ZoneInfo>, CloudflareError>;
 

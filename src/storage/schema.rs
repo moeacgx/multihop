@@ -114,6 +114,43 @@ pub fn initialize_schema(conn: &Connection) -> SqlResult<()> {
     super::visits::init_tables(conn)?;
     migrate_cloudflare_metadata(conn)?;
     super::admin_ext::init_tables(conn)?;
+    init_plugin_tables(conn)?;
+
+    Ok(())
+}
+
+/// Initialize plugin settings tables: settings and state.
+pub fn init_plugin_tables(conn: &Connection) -> SqlResult<()> {
+    // Plugin settings: (plugin name, setting key, value, updated_at)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS plugin_settings (
+            plugin TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (plugin, key)
+        )",
+        [],
+    )?;
+
+    // Plugin state: (plugin name, enabled flag)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS plugin_state (
+            plugin TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1))
+        )",
+        [],
+    )?;
+
+    // Insert default states for monitor and cloudflare if not exist
+    conn.execute(
+        "INSERT OR IGNORE INTO plugin_state (plugin, enabled) VALUES ('monitor', 1)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO plugin_state (plugin, enabled) VALUES ('cloudflare', 1)",
+        [],
+    )?;
 
     Ok(())
 }

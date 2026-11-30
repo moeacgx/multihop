@@ -1,6 +1,9 @@
 mod auth;
 pub mod handlers;
 mod pages;
+mod plugin_api;
+mod plugin_templates;
+mod plugin_view;
 mod plugins;
 mod routes;
 mod stats;

@@ -32,13 +32,14 @@ pub fn esc(input: &str) -> String {
     out
 }
 
-const MENU: [(&str, &str, &str, &str); 8] = [
+const MENU: [(&str, &str, &str, &str); 9] = [
     ("dashboard", "/admin/dashboard", "概览", "layout-dashboard"),
     ("domains", "/admin/domains", "域名池", "world"),
     ("urls", "/admin/urls", "短链", "link"),
     ("categories", "/admin/categories", "分类", "folder"),
     ("stats", "/admin/stats", "浏览统计", "chart-bar"),
     ("switches", "/admin/switches", "全局开关", "toggle-left"),
+    ("plugins", "/admin/plugins", "插件管理", "plug"),
     ("monitor", "/admin/monitor", "拨测监测", "radar"),
     (
         "cloudflare",
@@ -853,7 +854,7 @@ pub fn monitor_body(
     html.push_str(&format!(
         "<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">配置</h3></div><div class=\"card-body\"><dl class=\"info-list\">\
          <dt>监测服务</dt><dd>拨测官方接口（HTTP、污染、劫持三项探测）</dd>\
-         <dt>接口密钥</dt><dd>{key}　<span class=\"sub\">环境变量 BOCE_API_KEY，只从环境读取，不会显示也不会保存到页面</span></dd>\
+         <dt>接口密钥</dt><dd>{key}　<span class=\"sub\">在上方「设置」里填写，或用环境变量 BOCE_API_KEY；密钥保存后只显示末 4 位</span></dd>\
          <dt>探测范围</dt><dd>三个池里的根域名。前缀跟随根域名的颜色。</dd>\
          <dt>颜色规则</dt><dd>不到三分之二的省打不开：正常；达到三分之二但不是全部：黄色，建议处理；全部打不开：红色，立即处理。</dd>\
          <dt>对调度的影响</dt><dd>只上报颜色和原因，不会拨动调度开关。能不能抽取由<a href=\"/admin/switches\">调度开关</a>决定。</dd></dl>{missing}</div></div>",
@@ -865,7 +866,7 @@ pub fn monitor_body(
         missing = if key_configured {
             ""
         } else {
-            "<div class=\"alert alert-warning mt-3\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-triangle\"/></svg><div class=\"alert-content\">还没有配置接口密钥，现在不能检测。请在服务的环境变量里设置 BOCE_API_KEY，重启服务后再来。</div></div>"
+            "<div class=\"alert alert-warning mt-3\"><svg class=\"icon alert-icon\"><use href=\"#icon-alert-triangle\"/></svg><div class=\"alert-content\">还没有配置接口密钥，现在不能检测。请先在上方「设置」里填写密钥，保存后马上可以检测，不用重启。</div></div>"
         },
     ));
 
@@ -955,7 +956,7 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
     html.push_str(&format!(
         "<div class=\"card\"><div class=\"card-header\"><h3 class=\"card-title\">配置</h3></div><div class=\"card-body\"><dl class=\"info-list\">{vars}\
          <dt>解析记录类型</dt><dd>{rtype}</dd></dl>{problems}\
-         <p class=\"sub mt-3\">密钥和令牌只从服务的环境变量读取，不会显示、不会保存。改了环境变量要重启服务。</p></div></div>",
+         <p class=\"sub mt-3\">配置在上方「设置」里改：后台设置优先，其次是环境变量；令牌保存后只显示末 4 位，保存后不用重启。</p></div></div>",
         vars = vars,
         rtype = config
             .record_type

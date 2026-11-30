@@ -1,34 +1,29 @@
 //! Admin API of the two plugins: the monitor (settings status, manual check, results) and
 //! Cloudflare (settings status, per-domain state, add to the pool).
 //!
-//! Neither plugin's credentials are stored by the admin. They come from environment variables
-//! (see `docs/plugins/monitor.md` and `docs/plugins/cloudflare.md`); the pages only show whether
-//! they are set, never their values.
+//! The credentials of the plugins come from the admin settings first and from environment
+//! variables second (see `docs/plugins/monitor.md` and `docs/plugins/cloudflare.md`). They are
+//! read through the settings handle of the core's plugin host; the pages only show whether they
+//! are set, never a secret. The settings API is in `plugin_api.rs`.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::{extract::State, Json};
+use axum::extract::State;
+use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::admin::handlers::{build_domain_views, ApiJson, AppState, Authed, DomainView};
 use crate::admin::{storage_error_message, AdminError};
-use crate::plugins::DnsAndCertStatus;
+use crate::plugins::{DnsAndCertStatus, PluginSettings};
 use crate::storage::{DomainPool, MonitorCheck};
 
 use crate::plugins::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
 use crate::runtime::ENV_BOCE_API_KEY;
 
 const CLOUDFLARE_ENV: [&str; 4] = [ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP, ENV_CERT_DIR];
-
-fn env_value(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -68,7 +63,7 @@ impl Drop for JobGuard {
 
 #[derive(Debug, Serialize)]
 pub struct MonitorOverview {
-    /// Whether `BOCE_API_KEY` is set. The value is never sent.
+    /// Whether the key is set (admin setting or `BOCE_API_KEY`). The value is never sent.
     pub key_configured: bool,
     pub job: MonitorJob,
 }
@@ -77,8 +72,17 @@ pub async fn monitor_status(
     _auth: Authed,
     State(state): State<AppState>,
 ) -> Result<Json<MonitorOverview>, AdminError> {
+    let key_configured = state
+        .with_core(|core| {
+            Ok(core
+                .plugin_host()
+                .settings()
+                .lookup(ENV_BOCE_API_KEY)
+                .is_some())
+        })
+        .await?;
     Ok(Json(MonitorOverview {
-        key_configured: env_value(ENV_BOCE_API_KEY).is_some(),
+        key_configured,
         job: state
             .monitor_job
             .lock()
@@ -123,7 +127,8 @@ pub struct MonitorRunRequest {
 fn check_error_message(raw: &str) -> String {
     tracing::warn!("monitor check failed: {}", raw);
     if raw.contains("MissingApiKey") {
-        "未配置拨测接口密钥（环境变量 BOCE_API_KEY），颜色保持不变".to_string()
+        "未配置拨测接口密钥（请在拨测监测页设置，或设置环境变量 BOCE_API_KEY），颜色保持不变"
+            .to_string()
     } else if raw.contains("Timeout") {
         "拨测接口超时，没有拿到结果，颜色保持不变".to_string()
     } else if raw.contains("NoData") {
@@ -199,11 +204,21 @@ pub async fn run_monitor(
     State(state): State<AppState>,
     ApiJson(req): ApiJson<MonitorRunRequest>,
 ) -> Result<Json<serde_json::Value>, AdminError> {
-    if state.require_boce_key && env_value(ENV_BOCE_API_KEY).is_none() {
-        return Err(AdminError::InvalidInput(
-            "还没有配置拨测接口密钥：请在服务的环境变量里设置 BOCE_API_KEY，重启服务后再检测"
-                .to_string(),
-        ));
+    if state.require_boce_key {
+        let key_set = state
+            .with_core(|core| {
+                Ok(core
+                    .plugin_host()
+                    .settings()
+                    .lookup(ENV_BOCE_API_KEY)
+                    .is_some())
+            })
+            .await?;
+        if !key_set {
+            return Err(AdminError::InvalidInput(
+                "还没有配置拨测接口密钥：请先在本页的设置里填写，保存后马上可以检测".to_string(),
+            ));
+        }
     }
 
     let pool =
@@ -281,7 +296,7 @@ pub struct CloudflareVariable {
     pub value: Option<String>,
 }
 
-fn cloudflare_config_view() -> CloudflareConfigView {
+fn cloudflare_config_view(settings: &PluginSettings) -> CloudflareConfigView {
     let labels = ["API 令牌", "账号 ID", "源站地址", "证书存放目录"];
     let mut problems = Vec::new();
     let variables: Vec<CloudflareVariable> = CLOUDFLARE_ENV
@@ -289,10 +304,10 @@ fn cloudflare_config_view() -> CloudflareConfigView {
         .zip(labels)
         .enumerate()
         .map(|(i, (name, label))| {
-            let value = env_value(name);
+            let value = settings.lookup(name);
             let set = value.is_some();
             if !set {
-                problems.push(format!("缺少环境变量 {}（{}）", name, label));
+                problems.push(format!("还没有设置{}（{}）", label, name));
             }
             CloudflareVariable {
                 name: name.to_string(),
@@ -304,15 +319,12 @@ fn cloudflare_config_view() -> CloudflareConfigView {
         })
         .collect();
 
-    let source_ip = env_value(CLOUDFLARE_ENV[2]);
+    let source_ip = settings.lookup(CLOUDFLARE_ENV[2]);
     let record_type = match source_ip.as_deref().map(str::parse::<IpAddr>) {
         Some(Ok(IpAddr::V4(_))) => Some("A".to_string()),
         Some(Ok(IpAddr::V6(_))) => Some("AAAA".to_string()),
         Some(Err(_)) => {
-            problems.push(format!(
-                "{} 不是合法的 IPv4 或 IPv6 地址",
-                CLOUDFLARE_ENV[2]
-            ));
+            problems.push("源站地址不是合法的 IPv4 或 IPv6 地址".to_string());
             None
         }
         None => None,
@@ -412,12 +424,10 @@ pub struct CloudflareOverview {
     pub domains: Vec<CloudflareDomainView>,
 }
 
-pub fn cloudflare_overview(
-    storage: &crate::storage::Storage,
-) -> Result<CloudflareOverview, AdminError> {
+pub fn cloudflare_overview(core: &crate::core::Core) -> Result<CloudflareOverview, AdminError> {
     Ok(CloudflareOverview {
-        config: cloudflare_config_view(),
-        domains: build_cloudflare_domains(storage)?,
+        config: cloudflare_config_view(core.plugin_host().settings()),
+        domains: build_cloudflare_domains(core.storage())?,
     })
 }
 
@@ -425,9 +435,7 @@ pub async fn cloudflare_status(
     _auth: Authed,
     State(state): State<AppState>,
 ) -> Result<Json<CloudflareOverview>, AdminError> {
-    let overview = state
-        .with_core(|core| cloudflare_overview(core.storage()))
-        .await?;
+    let overview = state.with_core(|core| cloudflare_overview(core)).await?;
     Ok(Json(overview))
 }
 

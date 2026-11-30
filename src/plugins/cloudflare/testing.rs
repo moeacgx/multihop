@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::types::{CloudflareError, DnsRecord, HttpClient, ZoneInfo};
+use super::types::{CloudflareError, DnsRecord, HttpClient, VerifyError, ZoneInfo};
 
 pub struct MockState {
     /// Zones by domain name
@@ -22,6 +22,10 @@ pub struct MockState {
     pub fail_ssl: bool,
     pub edge_active: bool,
     pub fail_delete_ids: HashSet<String>,
+    /// What `verify_token` answers (None: the token is fine)
+    pub verify_error: Option<VerifyError>,
+    /// Tokens that came with calls, in order (every call records the token it was given)
+    pub tokens: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -53,6 +57,8 @@ impl MockClient {
             fail_ssl: false,
             edge_active: true,
             fail_delete_ids: HashSet::new(),
+            verify_error: None,
+            tokens: Vec::new(),
         })))
     }
 
@@ -97,8 +103,19 @@ impl MockClient {
 }
 
 impl HttpClient for MockClient {
-    fn get_zone(&self, domain: &str, _token: &str) -> Result<Option<ZoneInfo>, CloudflareError> {
+    fn verify_token(&self, token: &str) -> Result<(), VerifyError> {
         let mut state = self.state();
+        state.calls.push("verify_token".to_string());
+        state.tokens.push(token.to_string());
+        match state.verify_error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn get_zone(&self, domain: &str, token: &str) -> Result<Option<ZoneInfo>, CloudflareError> {
+        let mut state = self.state();
+        state.tokens.push(token.to_string());
         state.calls.push(format!("get_zone {}", domain));
         if state.fail_get_zone.contains(domain) {
             return Err(CloudflareError::ApiError("zone lookup failed".to_string()));

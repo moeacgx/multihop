@@ -9,7 +9,7 @@ use reqwest::blocking::Client;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use super::types::{CloudflareError, DnsRecord, HttpClient, ZoneInfo};
+use super::types::{CloudflareError, DnsRecord, HttpClient, VerifyError, ZoneInfo};
 
 const API_BASE: &str = "https://api.cloudflare.com/client/v4";
 
@@ -136,6 +136,24 @@ fn parse_record(record: &Value) -> Option<DnsRecord> {
 }
 
 impl HttpClient for RealHttpClient {
+    fn verify_token(&self, token: &str) -> Result<(), VerifyError> {
+        let reply = match self.call(Method::GET, "/user/tokens/verify", &[], None, token) {
+            Ok(reply) => reply,
+            Err(CloudflareError::ApiError(m)) if m.contains("not a JSON envelope") => {
+                return Err(VerifyError::Unexpected)
+            }
+            Err(_) => return Err(VerifyError::Network),
+        };
+        if !reply.success {
+            return Err(VerifyError::Rejected);
+        }
+        match reply.result.get("status").and_then(Value::as_str) {
+            Some("active") => Ok(()),
+            Some(_) => Err(VerifyError::Inactive),
+            None => Err(VerifyError::Unexpected),
+        }
+    }
+
     fn get_zone(&self, domain: &str, token: &str) -> Result<Option<ZoneInfo>, CloudflareError> {
         // https://developers.cloudflare.com/api/resources/zones/methods/list/
         let reply = self.call(Method::GET, "/zones", &[("name", domain)], None, token)?;

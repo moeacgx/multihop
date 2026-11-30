@@ -1921,3 +1921,504 @@ async fn every_icon_used_by_the_admin_is_in_the_sprite() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Plugin management: settings saved in the admin, no secret echoed, no restart
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// A logged-in app whose plugins read their configuration through the admin settings, on top
+    /// of the given environment (the mock monitor vendor and the mock Cloudflare client stay)
+    async fn with_env(name: &str, env: &[(&str, &str)]) -> App {
+        let app = App::new(name).await;
+        let map: std::collections::HashMap<String, String> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let settings = crate::plugins::PluginSettings::with_env(move |k| map.get(k).cloned());
+        *crate::runtime::lock(&app.core).plugin_host_mut() = PluginHost::with_parts(
+            MonitorPlugin::with_vendor(Box::new(MockVendor::new())),
+            CloudflarePlugin::with_client_and_settings(Box::new(app.cf.clone()), settings.clone()),
+            settings,
+        );
+        app
+    }
+
+    /// Nothing in the environment: both plugins are missing their configuration
+    async fn with_settings(name: &str) -> App {
+        App::with_env(name, &[]).await
+    }
+}
+
+fn settings_field<'a>(reply: &'a Value, key: &str) -> &'a Value {
+    reply["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["key"] == key)
+        .unwrap_or_else(|| panic!("没有设置项 {}", key))
+}
+
+fn cf_body(app: &App, token: &str) -> Value {
+    json!({ "settings": {
+        "CLOUDFLARE_API_TOKEN": token,
+        "CLOUDFLARE_ACCOUNT_ID": "acc",
+        "MULTIHOP_SOURCE_IP": "1.2.3.4",
+        "MULTIHOP_CERT_DIR": app.certs.to_string_lossy().to_string(),
+    }})
+}
+
+const CF_SETTINGS: &str = "/admin/api/plugins/cloudflare/settings";
+const MONITOR_SETTINGS: &str = "/admin/api/plugins/monitor/settings";
+
+#[tokio::test]
+async fn plugin_pages_and_api_need_a_login() {
+    let app = App::logged_out("plugins-auth");
+    let page = app.send(Method::GET, "/admin/plugins", None, false).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        page.headers[header::LOCATION].to_str().unwrap(),
+        "/admin/login"
+    );
+
+    let calls = [
+        (Method::GET, "/admin/api/plugins"),
+        (Method::PUT, "/admin/api/plugins/cloudflare/enabled"),
+        (Method::GET, CF_SETTINGS),
+        (Method::PUT, CF_SETTINGS),
+        (
+            Method::DELETE,
+            "/admin/api/plugins/cloudflare/settings/CLOUDFLARE_API_TOKEN",
+        ),
+        (Method::POST, "/admin/api/plugins/cloudflare/verify"),
+    ];
+    for (method, uri) in calls {
+        let reply = app
+            .send(
+                method.clone(),
+                uri,
+                Some(("application/json", "{".to_string())),
+                false,
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{} {}", method, uri);
+    }
+}
+
+#[tokio::test]
+async fn plugin_page_shows_both_plugins_as_missing_their_configuration() {
+    let app = App::with_settings("plugins-page").await;
+    let page = app.get("/admin/plugins").await;
+    assert_eq!(page.status, StatusCode::OK);
+    for word in [
+        "插件管理",
+        "域名拨测监测",
+        "Cloudflare",
+        "已启用，缺配置",
+        "API 令牌",
+        "拨测接口密钥",
+        "data-plugin-toggle",
+        "href=\"/admin/cloudflare\"",
+        "href=\"/admin/monitor\"",
+        "上次运行",
+    ] {
+        assert!(page.text.contains(word), "插件管理页缺少「{}」", word);
+    }
+    // the sidebar of every page links to it
+    let dashboard = app.get("/admin/dashboard").await.text;
+    assert!(dashboard.contains("/admin/plugins") && dashboard.contains("插件管理"));
+
+    let list = app.get("/admin/api/plugins").await.json();
+    let plugins = list["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 2);
+    for p in plugins {
+        assert_eq!(p["status"], "missing");
+        assert_eq!(p["configured"], false);
+        assert_eq!(p["enabled"], true);
+    }
+    let cf = plugins.iter().find(|p| p["name"] == "cloudflare").unwrap();
+    assert_eq!(cf["missing"].as_array().unwrap().len(), 4);
+    let monitor = plugins.iter().find(|p| p["name"] == "monitor").unwrap();
+    assert_eq!(monitor["missing"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn saved_secrets_are_never_echoed_and_take_effect_without_a_restart() {
+    const TOKEN: &str = "cf-secret-token-ABCD1234";
+    const BOCE: &str = "boce-secret-key-WXYZ5678";
+    let app = App::with_settings("plugins-secrets").await;
+
+    let saved = app.put(CF_SETTINGS, cf_body(&app, TOKEN)).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert!(!saved.text.contains(TOKEN), "保存的回复里有令牌明文");
+    let body = saved.json();
+    assert_eq!(body["saved"].as_array().unwrap().len(), 4);
+    let token = settings_field(&body, "CLOUDFLARE_API_TOKEN");
+    assert_eq!(token["display"], "已设置（末 4 位 1234）");
+    assert_eq!(token["source"], "admin");
+    assert_eq!(token["source_label"], "后台设置");
+    // no restart: the card is complete and the plugin itself reads the new value
+    assert_eq!(body["card"]["status"], "ready");
+    assert_eq!(
+        crate::runtime::lock(&app.core)
+            .plugin_host()
+            .settings()
+            .lookup("CLOUDFLARE_API_TOKEN")
+            .as_deref(),
+        Some(TOKEN)
+    );
+
+    let saved = app
+        .put(
+            MONITOR_SETTINGS,
+            json!({ "settings": { "BOCE_API_KEY": BOCE } }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert!(!saved.text.contains(BOCE));
+    assert_eq!(
+        settings_field(&saved.json(), "BOCE_API_KEY")["display"],
+        "已设置（末 4 位 5678）"
+    );
+
+    // nothing the admin can read contains a secret
+    for uri in [
+        "/admin/api/plugins",
+        CF_SETTINGS,
+        MONITOR_SETTINGS,
+        "/admin/api/plugins/cloudflare",
+        "/admin/api/plugins/monitor",
+        "/admin/plugins",
+        "/admin/cloudflare",
+        "/admin/monitor",
+        "/admin/dashboard",
+    ] {
+        let reply = app.get(uri).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", uri);
+        assert!(!reply.text.contains(TOKEN), "{} 里有令牌明文", uri);
+        assert!(!reply.text.contains(BOCE), "{} 里有拨测密钥明文", uri);
+    }
+
+    let list = app.get("/admin/api/plugins").await.json();
+    for p in list["plugins"].as_array().unwrap() {
+        assert_eq!(p["status"], "ready", "{}", p["name"]);
+    }
+
+    // the pages show the source and the last 4 characters, and the old read-only text is gone
+    let cf_page = app.get("/admin/cloudflare").await.text;
+    for word in [
+        "后台设置",
+        "末 4 位 1234",
+        "保存设置",
+        "测试连接",
+        "1.2.3.4",
+    ] {
+        assert!(cf_page.contains(word), "Cloudflare 页缺少「{}」", word);
+    }
+    assert!(!cf_page.contains("只从服务的环境变量读取"));
+    let monitor_page = app.get("/admin/monitor").await.text;
+    assert!(monitor_page.contains("末 4 位 5678") && monitor_page.contains("保存设置"));
+    assert!(!monitor_page.contains("只从环境读取"));
+}
+
+#[tokio::test]
+async fn invalid_settings_are_rejected_and_nothing_is_saved() {
+    let app = App::with_settings("plugins-invalid").await;
+    let bad = [
+        ("MULTIHOP_SOURCE_IP", "abc", "不是合法的"),
+        ("MULTIHOP_CERT_DIR", "certs/relative", "绝对路径"),
+        ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "abc", "整数"),
+        ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "1.5", "整数"),
+        ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "10", "至少 30"),
+    ];
+    for (key, value, needle) in bad {
+        let reply = app
+            .put(
+                CF_SETTINGS,
+                json!({ "settings": { "CLOUDFLARE_API_TOKEN": "should-not-be-saved-1111", (key): value } }),
+            )
+            .await;
+        assert_chinese_error(&reply, StatusCode::BAD_REQUEST, needle);
+        assert!(!reply.text.contains("should-not-be-saved-1111"));
+    }
+    // not even the valid token next to the bad value was written
+    assert!(crate::runtime::lock(&app.core)
+        .storage()
+        .list_all_plugin_settings()
+        .unwrap()
+        .is_empty());
+    let read = app.get(CF_SETTINGS).await.json();
+    let token = settings_field(&read, "CLOUDFLARE_API_TOKEN");
+    assert_eq!(token["is_set"], false);
+    assert_eq!(token["source"], "unset");
+
+    assert_chinese_error(
+        &app.put(CF_SETTINGS, json!({ "settings": { "NOPE": "x" } }))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "不认识",
+    );
+    assert_chinese_error(
+        &app.put(
+            "/admin/api/plugins/nope/settings",
+            json!({ "settings": {} }),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "没有这个插件",
+    );
+    assert_chinese_error(
+        &app.get("/admin/api/plugins/nope/settings").await,
+        StatusCode::BAD_REQUEST,
+        "没有这个插件",
+    );
+
+    // the edges that are fine: an IPv6 address and the smallest interval
+    let ok = app
+        .put(
+            CF_SETTINGS,
+            json!({ "settings": { "MULTIHOP_SOURCE_IP": "2001:db8::1", "MULTIHOP_CLOUDFLARE_SYNC_SECS": "30" } }),
+        )
+        .await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.text);
+}
+
+#[tokio::test]
+async fn an_empty_box_changes_nothing_and_clearing_removes_the_admin_setting() {
+    let app = App::with_settings("plugins-clear").await;
+    app.put(CF_SETTINGS, cf_body(&app, "tok-aaaa1111")).await;
+
+    // an empty secret box (and a null) mean "leave it as it is"
+    let same = app
+        .put(
+            CF_SETTINGS,
+            json!({ "settings": { "CLOUDFLARE_API_TOKEN": "", "MULTIHOP_SOURCE_IP": null } }),
+        )
+        .await;
+    assert_eq!(same.status, StatusCode::OK, "{}", same.text);
+    let body = same.json();
+    assert!(body["saved"].as_array().unwrap().is_empty());
+    assert_eq!(
+        settings_field(&body, "CLOUDFLARE_API_TOKEN")["display"],
+        "已设置（末 4 位 1111）"
+    );
+    assert_eq!(
+        settings_field(&body, "MULTIHOP_SOURCE_IP")["display"],
+        "1.2.3.4"
+    );
+    assert_eq!(body["card"]["status"], "ready");
+
+    // clearing is its own call
+    let cleared = app
+        .delete(
+            "/admin/api/plugins/cloudflare/settings/CLOUDFLARE_API_TOKEN",
+            json!({}),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.text);
+    let body = cleared.json();
+    let token = settings_field(&body, "CLOUDFLARE_API_TOKEN");
+    assert_eq!(token["is_set"], false);
+    assert_eq!(token["source"], "unset");
+    assert_eq!(body["card"]["status"], "missing");
+    assert!(body["card"]["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m == "API 令牌"));
+    assert_chinese_error(
+        &app.delete("/admin/api/plugins/cloudflare/settings/NOPE", json!({}))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "没有这个设置项",
+    );
+}
+
+#[tokio::test]
+async fn environment_value_is_the_fallback_and_clearing_returns_to_it() {
+    let app = App::with_env("plugins-env", &[("BOCE_API_KEY", "env-boce-key-0000")]).await;
+
+    let read = app.get(MONITOR_SETTINGS).await.json();
+    let key = settings_field(&read, "BOCE_API_KEY");
+    assert_eq!(key["source"], "env");
+    assert_eq!(key["source_label"], "环境变量");
+    assert_eq!(key["display"], "已设置（末 4 位 0000）");
+    assert_eq!(key["clearable"], false);
+    assert_eq!(read["card"]["status"], "ready");
+
+    // the admin setting wins over the environment
+    let saved = app
+        .put(
+            MONITOR_SETTINGS,
+            json!({ "settings": { "BOCE_API_KEY": "admin-boce-key-1111" } }),
+        )
+        .await;
+    assert!(!saved.text.contains("admin-boce-key-1111"));
+    assert!(!saved.text.contains("env-boce-key-0000"));
+    let body = saved.json();
+    let key = settings_field(&body, "BOCE_API_KEY");
+    assert_eq!(key["source"], "admin");
+    assert_eq!(key["display"], "已设置（末 4 位 1111）");
+    assert_eq!(key["clearable"], true);
+    assert_eq!(
+        crate::runtime::lock(&app.core)
+            .plugin_host()
+            .settings()
+            .lookup("BOCE_API_KEY")
+            .as_deref(),
+        Some("admin-boce-key-1111")
+    );
+
+    // cleared: back to the environment variable
+    let cleared = app
+        .delete(
+            "/admin/api/plugins/monitor/settings/BOCE_API_KEY",
+            json!({}),
+        )
+        .await
+        .json();
+    let key = settings_field(&cleared, "BOCE_API_KEY");
+    assert_eq!(key["source"], "env");
+    assert_eq!(key["display"], "已设置（末 4 位 0000）");
+    assert_eq!(
+        crate::runtime::lock(&app.core)
+            .plugin_host()
+            .settings()
+            .lookup("BOCE_API_KEY")
+            .as_deref(),
+        Some("env-boce-key-0000")
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_plugin_shows_in_the_card_and_the_next_round_skips() {
+    let app = App::with_settings("plugins-stop").await;
+    app.put(CF_SETTINGS, cf_body(&app, "tok-stop-2222")).await;
+
+    let off = app
+        .put(
+            "/admin/api/plugins/cloudflare/enabled",
+            json!({ "enabled": false }),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text);
+    let card = off.json();
+    assert_eq!(card["status"], "disabled");
+    assert_eq!(card["status_label"], "已停用");
+    assert_eq!(card["enabled"], false);
+    assert!(app.get("/admin/plugins").await.text.contains("已停用"));
+
+    // the timer of runtime.rs skips the round and remembers why
+    assert!(crate::runtime::cloudflare_round(&app.core).is_none());
+    let run = crate::runtime::lock(&app.core)
+        .plugin_host()
+        .settings()
+        .last_run("cloudflare")
+        .unwrap();
+    assert!(run.skipped && run.summary.contains("停用"));
+    assert_eq!(app.cf.count("get_zone"), 0);
+
+    let on = app
+        .put(
+            "/admin/api/plugins/cloudflare/enabled",
+            json!({ "enabled": true }),
+        )
+        .await
+        .json();
+    assert_eq!(on["status"], "ready");
+    assert!(crate::runtime::cloudflare_round(&app.core).is_some());
+
+    assert_chinese_error(
+        &app.put(
+            "/admin/api/plugins/nope/enabled",
+            json!({ "enabled": false }),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "没有这个插件",
+    );
+    assert_chinese_error(
+        &app.put(
+            "/admin/api/plugins/cloudflare/enabled",
+            json!({ "enabled": "x" }),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "格式不正确",
+    );
+}
+
+#[tokio::test]
+async fn connection_test_shows_a_chinese_reason_and_never_the_raw_answer() {
+    use crate::plugins::cloudflare::VerifyError;
+    let app = App::with_settings("plugins-verify").await;
+    let url = "/admin/api/plugins/cloudflare/verify";
+
+    // no token yet: nothing is sent
+    let none = app.post(url, json!({})).await.json();
+    assert_eq!(none["ok"], false);
+    assert!(none["message"].as_str().unwrap().contains("还没有设置"));
+    assert_eq!(app.cf.count("verify_token"), 0);
+
+    app.put(CF_SETTINGS, cf_body(&app, "verify-token-0042"))
+        .await;
+    for (error, needle) in [
+        (VerifyError::Rejected, "不接受"),
+        (VerifyError::Network, "连不上"),
+        (VerifyError::Inactive, "过期"),
+        (VerifyError::Unexpected, "无法识别"),
+    ] {
+        app.cf.state().verify_error = Some(error);
+        let reply = app.post(url, json!({})).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+        let body = reply.json();
+        assert_eq!(body["ok"], false);
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("连接失败") && message.contains(needle),
+            "{}",
+            message
+        );
+        assert!(!reply.text.contains("verify-token-0042"));
+    }
+
+    // the call used the token that was saved in the admin
+    assert_eq!(
+        app.cf.state().tokens.last().map(String::as_str),
+        Some("verify-token-0042")
+    );
+
+    app.cf.state().verify_error = None;
+    let good = app.post(url, json!({})).await.json();
+    assert_eq!(good["ok"], true);
+    assert!(good["message"].as_str().unwrap().contains("连接成功"));
+}
+
+#[tokio::test]
+async fn manual_cloudflare_add_reads_the_configuration_saved_in_the_admin() {
+    let app = App::with_settings("plugins-manual-add").await;
+    app.add_domain("new.com", "transit", None).await;
+    app.cf.add_zone("new.com", "active");
+    let add = "/admin/api/plugins/cloudflare/add";
+
+    // no configuration: nothing reaches Cloudflare and the domain stays out of the pool
+    let before = app
+        .post(add, json!({ "domains": ["new.com"] }))
+        .await
+        .json();
+    assert_eq!(before[0]["pooled"], false);
+    assert_eq!(before[0]["status"], "config_error");
+    assert_eq!(app.cf.count("get_zone"), 0);
+
+    // saved in the admin: the next manual add uses it, no restart
+    app.put(CF_SETTINGS, cf_body(&app, "manual-token-7777"))
+        .await;
+    let after = app.post(add, json!({ "domains": ["new.com"] })).await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.text);
+    assert_eq!(after.json()[0]["pooled"], true, "{}", after.text);
+    assert_eq!(
+        app.cf.state().tokens.last().map(String::as_str),
+        Some("manual-token-7777")
+    );
+    assert!(!after.text.contains("manual-token-7777"));
+}

@@ -20,5 +20,5 @@ pub use plugin::CloudflarePlugin;
 #[allow(unused_imports)]
 pub use types::{
     AddStep, CloudflareError, DeleteOutcome, DnsAndCertStatus, DnsRecord, HttpClient,
-    OperationResult, ZoneInfo,
+    OperationResult, VerifyError, ZoneInfo,
 };
