@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, Result as SqlResult};
+use rusqlite::{Connection, OptionalExtension, Result as SqlResult};
 
 use super::{CategoryRecord, CloudflareMetadata, RootDomainRecord, Storage};
 use super::{StorageError, StorageResult};
@@ -256,6 +256,104 @@ impl Storage {
         let rows = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows.into_iter().collect())
+    }
+
+    // ============================================================================
+    // Plugin settings
+    // ============================================================================
+
+    /// Get a plugin setting value
+    pub fn get_plugin_setting(&self, plugin: &str, key: &str) -> StorageResult<Option<String>> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM plugin_settings WHERE plugin = ?1 AND key = ?2",
+                (plugin, key),
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value)
+    }
+
+    /// Get all settings for a plugin
+    pub fn get_plugin_settings(&self, plugin: &str) -> StorageResult<HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM plugin_settings WHERE plugin = ?1")?;
+        let rows = stmt
+            .query_map([plugin], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Set a plugin setting value. If key exists, update; otherwise insert.
+    pub fn set_plugin_setting(
+        &mut self,
+        plugin: &str,
+        key: &str,
+        value: String,
+    ) -> StorageResult<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO plugin_settings (plugin, key, value, updated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            (plugin, key, value, now),
+        )?;
+        Ok(())
+    }
+
+    /// Delete a plugin setting
+    pub fn delete_plugin_setting(&mut self, plugin: &str, key: &str) -> StorageResult<()> {
+        self.conn.execute(
+            "DELETE FROM plugin_settings WHERE plugin = ?1 AND key = ?2",
+            (plugin, key),
+        )?;
+        Ok(())
+    }
+
+    /// Get plugin enabled state
+    pub fn get_plugin_enabled(&self, plugin: &str) -> StorageResult<bool> {
+        let enabled: i64 = self
+            .conn
+            .query_row(
+                "SELECT enabled FROM plugin_state WHERE plugin = ?1",
+                [plugin],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(1);
+        Ok(enabled != 0)
+    }
+
+    /// Set plugin enabled state
+    pub fn set_plugin_enabled(&mut self, plugin: &str, enabled: bool) -> StorageResult<()> {
+        let enabled_int = if enabled { 1 } else { 0 };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO plugin_state (plugin, enabled) VALUES (?1, ?2)",
+            (plugin, enabled_int),
+        )?;
+        Ok(())
+    }
+
+    /// Get all plugins and their states
+    pub fn list_plugin_states(&self) -> StorageResult<HashMap<String, bool>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT plugin, enabled FROM plugin_state")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                ))
             })?
             .collect::<SqlResult<Vec<_>>>()?;
         Ok(rows.into_iter().collect())

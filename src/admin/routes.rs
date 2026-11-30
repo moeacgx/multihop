@@ -119,6 +119,24 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/admin/stats", get(pages::stats))
         .route("/admin/api/stats/entries", get(stats::get_stats_by_entry))
         .route("/admin/api/stats/urls", get(stats::get_stats_by_url))
+        // Plugin management (new)
+        .route("/admin/api/plugins", get(plugins::list_plugins))
+        .route(
+            "/admin/api/plugins/:plugin/enabled",
+            put(plugins::set_plugin_enabled),
+        )
+        .route(
+            "/admin/api/plugins/:plugin/settings",
+            get(plugins::get_plugin_settings).put(plugins::save_plugin_settings),
+        )
+        .route(
+            "/admin/api/plugins/:plugin/settings/:key",
+            delete(plugins::delete_plugin_setting),
+        )
+        .route(
+            "/admin/api/plugins/cloudflare/verify",
+            post(plugins::verify_cloudflare),
+        )
         .with_state(state)
         .layer(session_layer)
         .layer(TraceLayer::new_for_http())

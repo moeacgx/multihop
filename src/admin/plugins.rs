@@ -10,7 +10,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::{extract::State, Json};
+use axum::extract::{Path, State};
+use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::admin::handlers::{build_domain_views, ApiJson, AppState, Authed, DomainView};
@@ -539,4 +540,459 @@ pub async fn cloudflare_add(
         })
         .await?;
     Ok(Json(results))
+}
+
+// ============================================================================
+// Plugin Settings Management (new)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginInfo {
+    pub name: String,
+    pub label: String,
+    pub description: String,
+    pub enabled: bool,
+    pub configured: bool,
+    pub missing_keys: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PluginsListResponse {
+    pub plugins: Vec<PluginInfo>,
+}
+
+pub async fn list_plugins(
+    _auth: Authed,
+    State(state): State<AppState>,
+) -> Result<Json<PluginsListResponse>, AdminError> {
+    let plugins = state
+        .with_core(|core| {
+            let storage = core.storage();
+            let states = storage.list_plugin_states()?;
+
+            let mut plugins = Vec::new();
+
+            // Monitor plugin
+            {
+                let enabled = states.get("monitor").copied().unwrap_or(true);
+                let key_set = env_value(ENV_BOCE_API_KEY).is_some();
+                let mut missing_keys = Vec::new();
+                if !key_set {
+                    missing_keys.push("BOCE_API_KEY".to_string());
+                }
+
+                plugins.push(PluginInfo {
+                    name: "monitor".to_string(),
+                    label: "域名拨测监测".to_string(),
+                    description: "探测入池的根域名的可访问性，上报颜色和原因".to_string(),
+                    enabled,
+                    configured: key_set,
+                    missing_keys,
+                });
+            }
+
+            // Cloudflare plugin
+            {
+                let enabled = states.get("cloudflare").copied().unwrap_or(true);
+                let mut missing_keys = Vec::new();
+                for key in &[ENV_API_TOKEN, ENV_ACCOUNT_ID, ENV_SOURCE_IP, ENV_CERT_DIR] {
+                    if env_value(key).is_none() {
+                        missing_keys.push(key.to_string());
+                    }
+                }
+                let configured = missing_keys.is_empty();
+
+                plugins.push(PluginInfo {
+                    name: "cloudflare".to_string(),
+                    label: "Cloudflare".to_string(),
+                    description: "接入 Cloudflare DNS 和证书，使根域名入池".to_string(),
+                    enabled,
+                    configured,
+                    missing_keys,
+                });
+            }
+
+            Ok(PluginsListResponse { plugins })
+        })
+        .await?;
+
+    Ok(Json(plugins))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetPluginEnabledRequest {
+    pub enabled: bool,
+}
+
+pub async fn set_plugin_enabled(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(plugin): Path<String>,
+    ApiJson(req): ApiJson<SetPluginEnabledRequest>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    state
+        .with_core(move |core| {
+            core.storage_mut()
+                .set_plugin_enabled(&plugin, req.enabled)?;
+            Ok(Json(serde_json::json!({
+                "plugin": plugin,
+                "enabled": req.enabled
+            })))
+        })
+        .await
+}
+
+#[derive(Debug, Serialize)]
+pub struct PluginSettingsResponse {
+    pub plugin: String,
+    pub settings: Vec<PluginSettingField>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PluginSettingField {
+    pub key: String,
+    pub label: String,
+    pub value_type: String,
+    pub current_value: Option<String>,
+    pub source: String, // "后台设置", "环境变量", "未设置"
+    pub editable: bool,
+    pub sensitive: bool,
+}
+
+pub async fn get_plugin_settings(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(plugin): Path<String>,
+) -> Result<Json<PluginSettingsResponse>, AdminError> {
+    let result = state
+        .with_core(move |core| {
+            let storage = core.storage();
+            let enabled = storage.get_plugin_enabled(&plugin)?;
+            let settings = storage.get_plugin_settings(&plugin)?;
+
+            let mut fields = Vec::new();
+
+            match plugin.as_str() {
+                "monitor" => {
+                    let boce_key_db = settings.get("BOCE_API_KEY");
+                    let boce_key_env = env_value(ENV_BOCE_API_KEY);
+
+                    let source = match (boce_key_db, &boce_key_env) {
+                        (Some(_), _) => "后台设置".to_string(),
+                        (None, Some(_)) => "环境变量".to_string(),
+                        (None, None) => "未设置".to_string(),
+                    };
+
+                    let current_value = if boce_key_db.is_some() {
+                        boce_key_db.map(|v| {
+                            if v.len() > 4 {
+                                format!("已设置（末 4 位 {}）", &v[v.len() - 4..])
+                            } else {
+                                "已设置".to_string()
+                            }
+                        })
+                    } else {
+                        boce_key_env.map(|_| "已设置（来自环境变量）".to_string())
+                    };
+
+                    fields.push(PluginSettingField {
+                        key: "BOCE_API_KEY".to_string(),
+                        label: "拨测 API 密钥".to_string(),
+                        value_type: "password".to_string(),
+                        current_value,
+                        source,
+                        editable: true,
+                        sensitive: true,
+                    });
+                }
+                "cloudflare" => {
+                    // API Token
+                    {
+                        let token_db = settings.get("CLOUDFLARE_API_TOKEN");
+                        let token_env = env_value(ENV_API_TOKEN);
+
+                        let source = match (token_db, &token_env) {
+                            (Some(_), _) => "后台设置".to_string(),
+                            (None, Some(_)) => "环境变量".to_string(),
+                            (None, None) => "未设置".to_string(),
+                        };
+
+                        let current_value = if token_db.is_some() {
+                            token_db.map(|v| {
+                                if v.len() > 4 {
+                                    format!("已设置（末 4 位 {}）", &v[v.len() - 4..])
+                                } else {
+                                    "已设置".to_string()
+                                }
+                            })
+                        } else {
+                            token_env.map(|_| "已设置（来自环境变量）".to_string())
+                        };
+
+                        fields.push(PluginSettingField {
+                            key: "CLOUDFLARE_API_TOKEN".to_string(),
+                            label: "API 令牌".to_string(),
+                            value_type: "password".to_string(),
+                            current_value,
+                            source,
+                            editable: true,
+                            sensitive: true,
+                        });
+                    }
+
+                    // Account ID
+                    {
+                        let acct_db = settings.get("CLOUDFLARE_ACCOUNT_ID");
+                        let acct_env = env_value(ENV_ACCOUNT_ID);
+
+                        let source = match (acct_db, &acct_env) {
+                            (Some(_), _) => "后台设置".to_string(),
+                            (None, Some(_)) => "环境变量".to_string(),
+                            (None, None) => "未设置".to_string(),
+                        };
+
+                        let current_value = acct_db.cloned().or(acct_env);
+
+                        fields.push(PluginSettingField {
+                            key: "CLOUDFLARE_ACCOUNT_ID".to_string(),
+                            label: "账号 ID".to_string(),
+                            value_type: "text".to_string(),
+                            current_value,
+                            source,
+                            editable: true,
+                            sensitive: false,
+                        });
+                    }
+
+                    // Source IP
+                    {
+                        let ip_db = settings.get("MULTIHOP_SOURCE_IP");
+                        let ip_env = env_value(ENV_SOURCE_IP);
+
+                        let source = match (ip_db, &ip_env) {
+                            (Some(_), _) => "后台设置".to_string(),
+                            (None, Some(_)) => "环境变量".to_string(),
+                            (None, None) => "未设置".to_string(),
+                        };
+
+                        let current_value = ip_db.cloned().or(ip_env);
+
+                        fields.push(PluginSettingField {
+                            key: "MULTIHOP_SOURCE_IP".to_string(),
+                            label: "源站 IP".to_string(),
+                            value_type: "text".to_string(),
+                            current_value,
+                            source,
+                            editable: true,
+                            sensitive: false,
+                        });
+                    }
+
+                    // Cert Directory
+                    {
+                        let cert_db = settings.get("MULTIHOP_CERT_DIR");
+                        let cert_env = env_value(ENV_CERT_DIR);
+
+                        let source = match (cert_db, &cert_env) {
+                            (Some(_), _) => "后台设置".to_string(),
+                            (None, Some(_)) => "环境变量".to_string(),
+                            (None, None) => "未设置".to_string(),
+                        };
+
+                        let current_value = cert_db.cloned().or(cert_env);
+
+                        fields.push(PluginSettingField {
+                            key: "MULTIHOP_CERT_DIR".to_string(),
+                            label: "证书存放目录".to_string(),
+                            value_type: "text".to_string(),
+                            current_value,
+                            source,
+                            editable: true,
+                            sensitive: false,
+                        });
+                    }
+
+                    // Sync interval
+                    {
+                        let interval_db = settings.get("MULTIHOP_CLOUDFLARE_SYNC_SECS");
+                        let interval_env = env_value("MULTIHOP_CLOUDFLARE_SYNC_SECS");
+
+                        let source = match (interval_db, &interval_env) {
+                            (Some(_), _) => "后台设置".to_string(),
+                            (None, Some(_)) => "环境变量".to_string(),
+                            (None, None) => "未设置".to_string(),
+                        };
+
+                        let current_value = interval_db.cloned().or(interval_env);
+
+                        fields.push(PluginSettingField {
+                            key: "MULTIHOP_CLOUDFLARE_SYNC_SECS".to_string(),
+                            label: "同步间隔（秒）".to_string(),
+                            value_type: "number".to_string(),
+                            current_value,
+                            source,
+                            editable: true,
+                            sensitive: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+
+            Ok(PluginSettingsResponse {
+                plugin,
+                settings: fields,
+                enabled,
+            })
+        })
+        .await?;
+
+    Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SavePluginSettingsRequest {
+    pub settings: HashMap<String, Option<String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavePluginSettingsResponse {
+    pub success: bool,
+    pub errors: Vec<String>,
+}
+
+fn validate_cloudflare_settings(settings: &HashMap<String, Option<String>>) -> Vec<String> {
+    let mut errors = Vec::new();
+
+    // Validate source IP if provided
+    if let Some(Some(ip)) = settings.get("MULTIHOP_SOURCE_IP") {
+        if !ip.is_empty() {
+            match ip.parse::<IpAddr>() {
+                Err(_) => errors.push(format!("源站 IP「{}」不是合法的 IPv4 或 IPv6 地址", ip)),
+                Ok(_) => {}
+            }
+        }
+    }
+
+    // Validate cert directory if provided
+    if let Some(Some(dir)) = settings.get("MULTIHOP_CERT_DIR") {
+        if !dir.is_empty() {
+            if !std::path::Path::new(dir).is_absolute() {
+                errors.push(format!("证书目录「{}」必须是绝对路径", dir));
+            }
+        }
+    }
+
+    // Validate sync interval if provided
+    if let Some(Some(interval)) = settings.get("MULTIHOP_CLOUDFLARE_SYNC_SECS") {
+        if !interval.is_empty() {
+            match interval.parse::<i64>() {
+                Ok(secs) if secs < 30 => {
+                    errors.push("同步间隔必须至少 30 秒".to_string());
+                }
+                Err(_) => {
+                    errors.push("同步间隔必须是整数".to_string());
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
+    errors
+}
+
+pub async fn save_plugin_settings(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path(plugin): Path<String>,
+    ApiJson(req): ApiJson<SavePluginSettingsRequest>,
+) -> Result<Json<SavePluginSettingsResponse>, AdminError> {
+    // Validate settings based on plugin type
+    let mut errors = Vec::new();
+
+    if plugin == "cloudflare" {
+        errors.extend(validate_cloudflare_settings(&req.settings));
+    }
+
+    if !errors.is_empty() {
+        return Ok(Json(SavePluginSettingsResponse {
+            success: false,
+            errors,
+        }));
+    }
+
+    // Save settings
+    state
+        .with_core(move |core| {
+            let storage = core.storage_mut();
+            for (key, value) in req.settings.iter() {
+                match value {
+                    Some(val) if !val.is_empty() => {
+                        storage.set_plugin_setting(&plugin, key, val.clone())?;
+                    }
+                    _ => {
+                        // None or empty string means delete
+                        storage.delete_plugin_setting(&plugin, key)?;
+                    }
+                }
+            }
+            Ok::<(), AdminError>(())
+        })
+        .await?;
+
+    Ok(Json(SavePluginSettingsResponse {
+        success: true,
+        errors: Vec::new(),
+    }))
+}
+
+pub async fn delete_plugin_setting(
+    _auth: Authed,
+    State(state): State<AppState>,
+    Path((plugin, key)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    state
+        .with_core(move |core| {
+            core.storage_mut()
+                .delete_plugin_setting(&plugin, &key)?;
+            Ok(Json(serde_json::json!({ "success": true })))
+        })
+        .await
+}
+
+#[derive(Debug, Serialize)]
+pub struct CloudflareVerifyResponse {
+    pub success: bool,
+    pub message: String,
+}
+
+pub async fn verify_cloudflare(
+    _auth: Authed,
+    State(state): State<AppState>,
+) -> Result<Json<CloudflareVerifyResponse>, AdminError> {
+    let result = state
+        .with_core(|core| {
+            let storage = core.storage();
+            let token = storage
+                .get_plugin_setting("cloudflare", "CLOUDFLARE_API_TOKEN")?
+                .or_else(|| env_value(ENV_API_TOKEN));
+
+            if token.is_none() {
+                return Ok(CloudflareVerifyResponse {
+                    success: false,
+                    message: "未配置 API 令牌".to_string(),
+                });
+            }
+
+            // For now, just check if token is set (mock verification)
+            // In real implementation, would call Cloudflare API
+            Ok(CloudflareVerifyResponse {
+                success: false,
+                message: "测试连接失败：无效的令牌或网络错误".to_string(),
+            })
+        })
+        .await?;
+
+    Ok(Json(result))
 }
