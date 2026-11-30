@@ -2422,3 +2422,219 @@ async fn manual_cloudflare_add_reads_the_configuration_saved_in_the_admin() {
     );
     assert!(!after.text.contains("manual-token-7777"));
 }
+
+// ---------------------------------------------------------------------------
+// No browser-native dialogs
+// ---------------------------------------------------------------------------
+
+/// Drop `/* … */` blocks and `// …` comments. A `//` only starts a comment at the start of a line
+/// or after whitespace, so the `//` in `https://` inside a string is left alone.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("*/") {
+            Some(end) => rest = &rest[start + end + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.lines()
+        .map(|line| {
+            let mut cut = line.len();
+            for (i, _) in line.match_indices("//") {
+                if i == 0 || line[..i].ends_with(char::is_whitespace) {
+                    cut = i;
+                    break;
+                }
+            }
+            &line[..cut]
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The calls to `prompt(`, `confirm(` and `alert(`, bare or through `window.`, with comments
+/// removed. A name only counts when it is the whole word: `askConfirm(`, `xconfirm(`,
+/// `row.confirm(` and the plain words 「confirm」/「alert」 in text without a `(` do not.
+fn native_dialog_calls(text: &str) -> Vec<String> {
+    let code = without_comments(text);
+    let mut found = Vec::new();
+    for name in ["prompt", "confirm", "alert"] {
+        for (at, _) in code.match_indices(name) {
+            let after = code[at + name.len()..].trim_start();
+            if !after.starts_with('(') {
+                continue;
+            }
+            let before = &code[..at];
+            let before = before.strip_suffix("window.").unwrap_or(before);
+            let word_start = before.chars().next_back().map_or(true, |c| {
+                !(c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
+            });
+            if word_start {
+                let line = code[..at].matches('\n').count() + 1;
+                found.push(format!("第 {} 行的 {}(", line, name));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_native_dialog_matcher_only_flags_real_calls() {
+    for hit in [
+        "window.confirm('x')",
+        "if (confirm('x')) {}",
+        "var a = prompt ('x');",
+        "alert(1)",
+        "window.alert( 1 )",
+        "x = 1; /* ok */ alert(2)",
+        "https://x.example/a // confirm(\"x\")\nalert(3)",
+    ] {
+        assert_eq!(native_dialog_calls(hit).len(), 1, "应该识别出：{}", hit);
+    }
+    for miss in [
+        "askConfirm({ title: 'x' })",
+        "askInput(o)",
+        "// window.confirm('x')",
+        "  // alert(1)",
+        "/* prompt('x') */",
+        "/* a\n confirm(1)\n */ foo()",
+        "row.confirm(1)",
+        "myalert(1)",
+        "把 prompt / confirm 换成页内弹窗",
+        "const url = 'https://x.example/a';",
+        "<button>confirm</button>",
+    ] {
+        assert!(
+            native_dialog_calls(miss).is_empty(),
+            "不应该识别出：{} -> {:?}",
+            miss,
+            native_dialog_calls(miss)
+        );
+    }
+}
+
+/// Every browser-native dialog is gone: not in the page script, not in any Rust template and not in
+/// the HTML the pages really send (inline `onclick` and `<script>` blocks included).
+#[tokio::test]
+async fn the_admin_has_no_browser_native_dialogs() {
+    let sources = [
+        ("assets/admin.js", include_str!("assets/admin.js")),
+        ("auth.rs", include_str!("auth.rs")),
+        ("handlers.rs", include_str!("handlers.rs")),
+        ("mod.rs", include_str!("mod.rs")),
+        ("pages.rs", include_str!("pages.rs")),
+        ("plugin_api.rs", include_str!("plugin_api.rs")),
+        ("plugin_templates.rs", include_str!("plugin_templates.rs")),
+        ("plugin_view.rs", include_str!("plugin_view.rs")),
+        ("plugins.rs", include_str!("plugins.rs")),
+        ("routes.rs", include_str!("routes.rs")),
+        ("stats.rs", include_str!("stats.rs")),
+        ("stats_templates.rs", include_str!("stats_templates.rs")),
+        ("templates.rs", include_str!("templates.rs")),
+        ("validate.rs", include_str!("validate.rs")),
+    ];
+    for (file, text) in sources {
+        assert_eq!(
+            native_dialog_calls(text),
+            Vec::<String>::new(),
+            "{} 里还有浏览器原生弹窗",
+            file
+        );
+    }
+
+    let app = App::new("no-native-dialogs").await;
+    app.post(
+        "/admin/api/categories",
+        json!({ "name": "示例分类", "note": null }),
+    )
+    .await;
+    let mut pages: Vec<String> = PAGES.iter().map(|(uri, _)| uri.to_string()).collect();
+    pages.push("/admin/categories/1".into());
+    pages.push("/admin/plugins".into());
+    pages.push("/admin/login".into());
+    for uri in pages {
+        // the login page is only shown to somebody who is not logged in
+        let authed = uri != "/admin/login";
+        let page = app.send(Method::GET, &uri, None, authed).await.text;
+        assert_eq!(
+            native_dialog_calls(&page),
+            Vec::<String>::new(),
+            "{} 页面里还有浏览器原生弹窗",
+            uri
+        );
+        for inline in [" onclick=", " onsubmit=", " onchange=", "javascript:"] {
+            assert!(
+                !page.contains(inline),
+                "{} 页面里有内联事件 {}",
+                uri,
+                inline
+            );
+        }
+    }
+}
+
+/// The shared dialog helpers are the Tabler modal, and the category editor is a real one too.
+#[tokio::test]
+async fn the_dialogs_are_tabler_modals_and_the_category_editor_opens() {
+    use super::templates::ADMIN_JS;
+
+    for needle in [
+        "function askInput(",
+        "function askConfirm(",
+        "window.tabler.Modal",
+        "modal modal-blur fade",
+        "shown.bs.modal",
+        "hidden.bs.modal",
+        "data-bs-dismiss=\"modal\"",
+    ] {
+        assert!(ADMIN_JS.contains(needle), "admin.js 里缺少 {}", needle);
+    }
+    // the old hand-made modal is gone, so Tabler's own `.modal` is not fought by it
+    for stale in [
+        "close-dialog",
+        "modal-close",
+        "modal-card",
+        "classList.add('show')",
+    ] {
+        assert!(
+            !ADMIN_JS.contains(stale),
+            "admin.js 里还留着旧弹窗 {}",
+            stale
+        );
+    }
+    let css = super::templates::ADMIN_CSS;
+    for stale in [
+        ".modal-card",
+        ".modal-head {",
+        ".modal-foot {",
+        ".modal.show",
+        ".modal-close",
+    ] {
+        assert!(
+            !css.contains(stale),
+            "admin.css 里还留着旧弹窗样式 {}",
+            stale
+        );
+    }
+
+    let app = App::new("category-modal").await;
+    app.post(
+        "/admin/api/categories",
+        json!({ "name": "示例分类", "note": "备注" }),
+    )
+    .await;
+    let page = app.get("/admin/categories").await.text;
+    // the id the script opens is the id the page has
+    assert!(ADMIN_JS.contains("$('#category-modal')"));
+    assert!(page.contains("id=\"category-modal\""));
+    assert!(page.contains("class=\"modal modal-blur fade"));
+    assert!(page.contains("data-bs-dismiss=\"modal\""));
+    assert!(page.contains("id=\"category-edit-form\""));
+    assert!(!page.contains("<dialog"));
+}
