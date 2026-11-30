@@ -38,6 +38,8 @@ pub struct AppState {
     pub monitor_job: Arc<std::sync::Mutex<MonitorJob>>,
     /// Refuse to start a check while `BOCE_API_KEY` is unset. Tests with a mock vendor turn it off.
     pub require_boce_key: bool,
+    /// The built-in update: where releases come from, which file is replaced
+    pub update: Arc<crate::update::Updater>,
 }
 
 impl AppState {
@@ -48,7 +50,15 @@ impl AppState {
             public,
             monitor_job: Arc::new(std::sync::Mutex::new(MonitorJob::default())),
             require_boce_key: true,
+            update: Arc::new(crate::update::Updater::from_env()),
         }
+    }
+
+    /// Tests swap in an updater that reads a local fake release and replaces a temp file
+    #[cfg(test)]
+    pub fn with_updater(mut self, updater: crate::update::Updater) -> Self {
+        self.update = Arc::new(updater);
+        self
     }
 
     /// Run `work` with the core locked, on a blocking thread

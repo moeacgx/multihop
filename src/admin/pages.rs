@@ -39,14 +39,21 @@ fn error_status(err: &AdminError) -> StatusCode {
         AdminError::Auth(_) => StatusCode::UNAUTHORIZED,
         AdminError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         AdminError::Conflict(_) => StatusCode::CONFLICT,
-        AdminError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        AdminError::Forbidden(_) => StatusCode::FORBIDDEN,
+        AdminError::Upstream(_) => StatusCode::BAD_GATEWAY,
+        AdminError::Storage(_) | AdminError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
 fn error_message(err: &AdminError) -> String {
     match err {
         AdminError::Storage(e) => crate::admin::storage_error_message(e),
-        AdminError::Auth(m) | AdminError::InvalidInput(m) | AdminError::Conflict(m) => m.clone(),
+        AdminError::Auth(m)
+        | AdminError::InvalidInput(m)
+        | AdminError::Conflict(m)
+        | AdminError::Forbidden(m)
+        | AdminError::Upstream(m)
+        | AdminError::Internal(m) => m.clone(),
     }
 }
 
@@ -86,7 +93,12 @@ where
     };
     match state.with_core(move |core| build(core)).await {
         Ok((actions, body)) => Html(templates::layout_with_actions(
-            title, active, &user, &actions, &body,
+            title,
+            active,
+            &user,
+            &actions,
+            &body,
+            state.update.enabled,
         ))
         .into_response(),
         Err(err) => {
@@ -96,7 +108,13 @@ where
             );
             (
                 error_status(&err),
-                Html(templates::layout(title, active, &user, &body)),
+                Html(templates::layout(
+                    title,
+                    active,
+                    &user,
+                    &body,
+                    state.update.enabled,
+                )),
             )
                 .into_response()
         }

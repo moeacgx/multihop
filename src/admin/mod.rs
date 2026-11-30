@@ -13,6 +13,7 @@ mod stats_templates;
 mod templates;
 #[cfg(test)]
 mod tests;
+mod update_api;
 mod validate;
 
 pub use auth::{AdminAuth, Credentials};
@@ -31,6 +32,11 @@ pub enum AdminError {
     Auth(String),
     InvalidInput(String),
     Conflict(String),
+    /// The feature is turned off (the built-in update with `MULTIHOP_UPDATE_DISABLE=1`)
+    Forbidden(String),
+    /// A service this program depends on (GitHub) failed or sent something unusable
+    Upstream(String),
+    Internal(String),
 }
 
 impl From<StorageError> for AdminError {
@@ -85,6 +91,9 @@ impl IntoResponse for AdminError {
             AdminError::Auth(msg) => (StatusCode::UNAUTHORIZED, msg),
             AdminError::InvalidInput(msg) => (StatusCode::BAD_REQUEST, msg),
             AdminError::Conflict(msg) => (StatusCode::CONFLICT, msg),
+            AdminError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
+            AdminError::Upstream(msg) => (StatusCode::BAD_GATEWAY, msg),
+            AdminError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
         };
         (status, Json(serde_json::json!({ "error": message }))).into_response()
     }

@@ -22,6 +22,8 @@ use crate::plugins::{CloudflareConfig, CloudflarePlugin, MonitorPlugin, PluginHo
 use crate::runtime::SharedCore;
 use crate::server::PublicConfig;
 use crate::storage::Storage;
+use crate::update::testing::FakeSource;
+use crate::update::Updater;
 
 struct App {
     router: Router,
@@ -29,11 +31,18 @@ struct App {
     cf: MockClient,
     certs: PathBuf,
     core: SharedCore,
+    /// The "installed program" the built-in update replaces (a temp file, never the test binary)
+    update_exe: PathBuf,
+    update_dir: PathBuf,
+    update_source: Arc<FakeSource>,
 }
+
+mod update_tests;
 
 impl Drop for App {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.certs);
+        let _ = std::fs::remove_dir_all(&self.update_dir);
     }
 }
 
@@ -99,6 +108,36 @@ impl App {
     }
 
     fn build(name: &str, public: PublicConfig) -> App {
+        App::build_with(name, public, |_, _| {})
+    }
+
+    /// `tweak` may change the fake release and the updater before the app starts
+    fn build_with(
+        name: &str,
+        public: PublicConfig,
+        tweak: impl FnOnce(&mut FakeSource, &mut Updater),
+    ) -> App {
+        let update_dir = std::env::temp_dir().join(format!(
+            "multihop-admin-update-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&update_dir);
+        std::fs::create_dir_all(&update_dir).unwrap();
+        let update_exe = update_dir.join(if cfg!(windows) {
+            "multihop.exe"
+        } else {
+            "multihop"
+        });
+        std::fs::write(&update_exe, b"OLD PROGRAM").unwrap();
+        let mut fake = FakeSource::new("v1.0.1");
+        let asset = crate::update::ASSET_LINUX;
+        let mut updater =
+            Updater::for_test(Arc::new(FakeSource::new("v1.0.1")), &update_exe, asset);
+        tweak(&mut fake, &mut updater);
+        let update_source = Arc::new(fake);
+        updater.source = update_source.clone();
+
         let certs = std::env::temp_dir().join(format!(
             "multihop-admin-test-{}-{}",
             std::process::id(),
@@ -137,8 +176,12 @@ impl App {
             AdminAuth::new(Some(credentials)),
             Arc::new(public),
         )
-        .without_boce_key_check();
+        .without_boce_key_check()
+        .with_updater(updater);
         App {
+            update_exe,
+            update_dir,
+            update_source,
             router: create_admin_router(state),
             cookie: String::new(),
             cf,

@@ -7,7 +7,7 @@ use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
 
 use super::handlers::{self, AppState};
-use super::{pages, plugin_api, plugins, stats, stats_api};
+use super::{pages, plugin_api, plugins, stats, stats_api, update_api};
 
 pub fn create_admin_router(state: AppState) -> Router {
     // Create session store
@@ -149,6 +149,9 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/admin/api/stats/daily", get(stats_api::get_daily))
         .route("/admin/api/stats/detail", get(stats_api::get_detail))
         .route("/admin/api/stats/visitors", get(stats_api::get_visitors))
+        // Built-in update (checks GitHub only when asked)
+        .route("/admin/api/update/check", get(update_api::check_update))
+        .route("/admin/api/update/apply", post(update_api::apply_update))
         .with_state(state)
         .layer(session_layer)
         .layer(TraceLayer::new_for_http())
