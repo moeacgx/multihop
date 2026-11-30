@@ -1,6 +1,6 @@
 # Cloudflare 插件
 
-Cloudflare 是第二个插件。它是编译进主程序的模块，不是可热插拔的动态库。核心拥有三个域名池，这个插件只负责把根域名接到 Cloudflare：zone、被代理的 `@` 和 `*` 记录、证书。边界见 `docs/architecture.md`。
+Cloudflare 是第二个插件。它是编译进主程序的模块，不是可热插拔的动态库。核心拥有三个域名池，这个插件只负责把根域名接到 Cloudflare：zone、被代理的 `@` 和 `*` 记录、SSL 灵活模式和边缘证书。边界见 `docs/architecture.md`。
 
 插件通过 Cloudflare v4 API 工作。HTTP 请求用 rustls，不依赖系统 OpenSSL。插件自己不保存任何域名状态：它把做了什么报告给宿主，核心负责存储，并决定这条根域名能不能入池。
 
@@ -8,17 +8,17 @@ Cloudflare 是第二个插件。它是编译进主程序的模块，不是可热
 
 配置有两个来源，优先级是：后台设置，其次环境变量，都没有就是缺失。后台设置在后台 Cloudflare 页的「设置」里填，存在数据库的 `plugin_settings` 表里；环境变量是服务启动时带的值，作兜底。页面上每一项都标出当前用的是「后台设置」「环境变量」还是「未设置」。清除后台设置后，这一项退回读环境变量。
 
-前四项必需。缺任何一项，这次添加不发任何请求，结果是 `config_error`，原因里列出所有缺的项。
+前三项必需（API 令牌、账号 ID、源站 IP）。缺任何一项，这次添加不发任何请求，结果是 `config_error`，原因里列出所有缺的项。SSL 用灵活（flexible）模式，不需要源站证书，所以没有证书目录这一项。
 
-- `CLOUDFLARE_API_TOKEN`：API token，不写入仓库，日志和调试输出里不出现。需要 zone、DNS 记录、zone 设置、SSL 和证书（含 Origin CA）的编辑权限，权限名以 Cloudflare 控制台为准。
+- `CLOUDFLARE_API_TOKEN`：API token，不写入仓库，日志和调试输出里不出现。需要 Zone、DNS 记录和 Zone 设置（SSL）的编辑权限，不需要 Origin CA 权限，权限名以 Cloudflare 控制台为准。
 - `CLOUDFLARE_ACCOUNT_ID`：账号 ID，创建 zone 时使用。
 - `MULTIHOP_SOURCE_IP`：源站地址。IPv4 写 A 记录，IPv6 写 AAAA 记录。写不成 IP 地址就是配置错误。
-- `MULTIHOP_CERT_DIR`：源站证书和私钥的存放目录，必须在仓库之外，必须是绝对路径。
+- 已废弃：旧版本的 `MULTIHOP_CERT_DIR`（后台设置或环境变量里留着的都一样）不再读取，不显示，也不报错。
 - `MULTIHOP_CLOUDFLARE_SYNC_SECS`：定时任务的间隔（秒），可选，整数，至少 30，不填按 600。
 
 ### 在后台改配置
 
-- 保存前校验：源站 IP 必须是合法的 IPv4 或 IPv6，证书目录必须是绝对路径，同步间隔必须是整数且至少 30。任何一项不合格，整次保存都不写入，返回中文提示。
+- 保存前校验：源站 IP 必须是合法的 IPv4 或 IPv6，同步间隔必须是整数且至少 30。任何一项不合格，整次保存都不写入，返回中文提示。
 - 密钥不回显：令牌保存后，接口和页面都只显示「已设置（末 4 位 xxxx）」。编辑框默认是空的，空表示不修改；「清除后台设置」按钮删掉后台保存的值，退回读环境变量。令牌不出现在日志和错误里。
 - 不用重启：每一次使用配置（定时任务每一轮、后台手动接入、测试连接）都重新读当前值，保存后下一次就是新值。同步间隔在每一轮结束后重新读，从下一次等待起生效。
 - 测试连接：Cloudflare 页的「测试连接」用当前配置里的令牌调 `GET /user/tokens/verify`，显示成功或失败。失败只显示中文原因（连不上、令牌不被接受、令牌已过期、返回内容无法识别），不显示 Cloudflare 的原始返回。
@@ -35,30 +35,29 @@ Cloudflare 是第二个插件。它是编译进主程序的模块，不是可热
    - 已有一条类型、地址、代理状态都符合的，直接使用它的 ID，不重复创建。
    - 同名已有别的记录，不覆盖、不新建，这一步失败，原因里写明冲突的那条。
    - 每写成一条，立刻把 ID 交给核心存储。
-3. **源站证书**：在本机生成 ECDSA 密钥和 CSR，用 Origin CA 为 `根域名` 和 `*.根域名` 签证书。私钥不离开这台机器。本机已有这个域名的证书和私钥，就不再签发。
-4. **SSL 模式**：设为 Full (strict)，API 值是 `strict`。Cloudflare 回报的值不是 `strict` 就算失败。
-5. **NS 是否已切**：只看 zone 的状态，`active` 是已切，`pending` 是未切。不做任何 DNS 查询。
-6. **边缘证书**：用 Cloudflare 的通用证书。证书包类型是 universal、状态是 active，并且覆盖根域名和 `*.根域名`，才算成功。还没有就是失败，稍后重试。
+3. **SSL 模式**：设为灵活（flexible），API 是 `PATCH /zones/{zone_id}/settings/ssl`，值是 `flexible`。设置后再读回一次，Cloudflare 回报的值不是 `flexible` 就算这一步失败，原因用中文写明。灵活模式下访客到 Cloudflare 是 HTTPS，Cloudflare 到源站是 HTTP，所以不需要源站证书，本机不生成密钥和 CSR，也不写任何证书文件，不调用 Origin CA。
+4. **NS 是否已切**：只看 zone 的状态，`active` 是已切，`pending` 是未切。不做任何 DNS 查询。
+5. **边缘证书**：访客到 Cloudflare 仍然是 HTTPS，所以这一步保留。用 Cloudflare 的通用证书。证书包类型是 universal、状态是 active，并且覆盖根域名和 `*.根域名`，才算成功。还没有就是失败，稍后重试。
 
 NS 切换不能靠 API 完成，要在注册商或当前的 NS 托管处改成返回的 NS。
 
 ## 结果
 
-每次添加都返回一份结果：状态、停在哪一步、原因、zone ID、两条记录 ID、证书路径、NS。
+每次添加都返回一份结果：状态、停在哪一步、原因、zone ID、两条记录 ID、SSL 模式、NS。
 
 | 状态 | 含义 |
 | --- | --- |
-| `success` | zone 是 active，记录、源站证书、SSL 模式、边缘证书都就绪 |
+| `success` | zone 是 active，记录、SSL 灵活模式、边缘证书都就绪 |
 | `dns_failed` | zone、`@` 或 `*` 这一步失败 |
-| `cert_failed` | 源站证书、SSL 模式或边缘证书这一步失败 |
+| `ssl_failed` | SSL 模式或边缘证书这一步失败（旧版本存下的 `cert_failed` 是它的旧名，页面照常显示） |
 | `ns_not_switched` | zone 还是 pending |
 | `config_error` | 配置缺失或无效，或根域名不合格，什么都没做 |
 
-失败时结果里写明停在哪一步（zone、`@` 记录、`*` 记录、源站证书、SSL 模式、边缘证书）和原因。已经写成功的部分照常返回，不会因为后面失败而丢掉。
+失败时结果里写明停在哪一步（zone、`@` 记录、`*` 记录、SSL 模式、边缘证书）和原因。已经写成功的部分照常返回，不会因为后面失败而丢掉。
 
 ### NS 未切
 
-zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这时 `@`、`*` 记录、源站证书和 SSL 模式照常完成，边缘证书要等 zone 变成 active 才有，所以不检查。这条根域名不入池。NS 切好之后，对同一条根域名再添加一次：zone、记录、证书都复用，只补上边缘证书检查，通过就入池。
+zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这时 `@`、`*` 记录和 SSL 模式照常完成，边缘证书要等 zone 变成 active 才有，所以不检查。这条根域名不入池。NS 切好之后，对同一条根域名再添加一次：zone、记录、SSL 模式都复用，只补上边缘证书检查，通过就入池。
 
 ## 入池
 
@@ -70,7 +69,7 @@ zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这
 
 ## 运行时
 
-定时任务在主程序启动时一定启动。每一轮开始前先读当前的启用状态和配置：插件被后台停用，或四个必需项缺任何一项，就跳过这一轮，日志里写明原因，新添加的根域名也就一直是未入池。服务照常启动，补上配置后下一轮就会运行，不用重启。
+定时任务在主程序启动时一定启动。每一轮开始前先读当前的启用状态和配置：插件被后台停用，或三个必需项缺任何一项，就跳过这一轮，日志里写明原因，新添加的根域名也就一直是未入池。服务照常启动，补上配置后下一轮就会运行，不用重启。
 
 定时任务每隔 `MULTIHOP_CLOUDFLARE_SYNC_SECS` 秒（后台设置或环境变量，默认 600，最小 30）把池子里还没入池的根域名按上面的流程处理一遍，每条单独判断。NS 还没切的根域名，下一轮会再试，切好之后补上边缘证书检查，通过就入池。上次删除失败、正等着重试删除的根域名不会被重新添加。
 
@@ -80,22 +79,23 @@ zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这
 
 添加的每条结果包含：是否入池、状态、失败的那一步、原因、新建 zone 时要切换的 NS。删除的每条结果包含：是否已删除、原因。
 
-## 证书存放
+## 灵活模式和 80 端口回源
 
-证书和私钥放在 `MULTIHOP_CERT_DIR/根域名/` 下，每个根域名一个目录，互不覆盖：
+SSL 用灵活（flexible）模式：访客到 Cloudflare 是 HTTPS，Cloudflare 到源站是 HTTP。所以源站不需要证书，本机不保存任何密钥或证书文件。
 
-- `origin.pem`：源站证书
-- `origin.key`：私钥
-
-这个目录不进仓库。Unix 上目录权限是 0700，私钥文件是 0600。Windows 没有权限位，私钥的访问范围由 `MULTIHOP_CERT_DIR` 的 ACL 决定，部署时要把这个目录限制为服务账号可读。源站证书有效期 15 年（Origin CA 的最长值）。
+- Cloudflare 用 HTTP 的 80 端口回源，本程序默认监听 3000。部署时要让服务器的 80 端口转到本程序，比如用 nginx 或 Caddy 反代，或者把 `MULTIHOP_PORT` 设成 80。
+- 回源这一段没有加密，这是灵活模式的代价。
+- 后台 Cloudflare 页上方有同样的说明。
 
 ## 存储
 
 核心把每条根域名的状态存在 SQLite 的 `cloudflare_metadata` 表里，重启不丢：
 
 - `zone_id`、`at_record_id`、`wildcard_record_id`：删除用这三个。
-- `cert_configured`、`ns_switched`：证书是否就绪、NS 是否已切。
-- `cert_path`、`cert_key_path`：证书和私钥的位置。
+- `cert_configured`、`ns_switched`：SSL 灵活模式和边缘证书是否就绪、NS 是否已切。
+- `ssl_mode`：Cloudflare 读回确认过的 SSL 模式（`flexible`）。旧版本用 strict 接入的行这一列是空的。
+- `cert_path`、`cert_key_path`：旧版本留下的列，不删除，新接入的域名一律留空，页面不再显示。
+- `status` 的旧值 `cert_failed` 仍然能读出来，页面显示为「SSL 或证书失败」，不会报错。
 - `status`、`failed_step`、`last_error`：最近一次的状态、停在哪一步、原因。
 - `ns_records`：zone 还是 pending 时要切换的 NS。
 
@@ -111,7 +111,7 @@ zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这
 - 有一条删不掉，没删掉的记录 ID 留在存储里，状态是 `delete_failed`，原因写在结果里。这条根域名先退出池子，但记录保留，之后可以重试删除。
 - 只写了 `@` 就失败的根域名，删除时只删存在的那一条。
 
-删除只动记录和池子。zone、已经签发的源站证书、本机证书文件、SSL 模式都不动。核心也不改写已经存下的主机名。
+删除只动记录和池子。zone、SSL 模式都不动。核心也不改写已经存下的主机名。
 
 ## API 文档引用
 
@@ -122,10 +122,13 @@ zone 是 pending 时，结果是 `ns_not_switched`，带上要切换的 NS。这
 - 查询 DNS 记录：https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/
 - 创建 DNS 记录：https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/
 - 删除 DNS 记录：https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/delete/
-- Origin CA 证书：https://developers.cloudflare.com/api/resources/origin_ca_certificates/methods/create/
 - SSL 模式：https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/edit/ 和 https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/
 - 通用证书包：https://developers.cloudflare.com/api/resources/ssl/subresources/certificate_packs/methods/list/ 和 https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/
 
 ## 后台手动接入
 
-后台的 Cloudflare 页可以对选中的根域名手动跑一遍添加流程，不必等定时任务。手动接入用的是核心插件宿主里的同一份 Cloudflare 插件，走上面同样的流程，每条单独判断，只有 DNS 和证书都成功才入池。手动接入同样读当前配置（后台设置优先，其次环境变量），保存后不用重启。页面只显示每一项的来源，令牌只显示末 4 位。
+后台的 Cloudflare 页可以对选中的根域名手动跑一遍添加流程，不必等定时任务。手动接入用的是核心插件宿主里的同一份 Cloudflare 插件，走上面同样的流程，每条单独判断，只有 DNS、SSL 模式和边缘证书都成功才入池。手动接入同样读当前配置（后台设置优先，其次环境变量），保存后不用重启。页面只显示每一项的来源，令牌只显示末 4 位。
+
+## 改为灵活模式
+
+用旧版本（Full strict）接入过、已经入池的域名，定时任务不会去动它们。后台 Cloudflare 页的域名表里，SSL 模式不是 `flexible` 的域名有「改为灵活模式」按钮，点开是页内模态框，确认后调用 `POST /admin/api/plugins/cloudflare/domains/<根域名>/ssl-flexible`。它只重新设置 SSL 模式并读回确认，不重做 zone、记录和证书这些步骤。成功后更新存储里的 `ssl_mode`；失败返回中文原因，存储保持原样。这个域名还没有接入 Cloudflare 时，接口提示先接入。

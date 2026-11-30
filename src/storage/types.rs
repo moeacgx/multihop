@@ -148,12 +148,17 @@ pub struct CloudflareMetadata {
     pub zone_id: String,
     pub at_record_id: Option<String>,       // ID of @ DNS record
     pub wildcard_record_id: Option<String>, // ID of * DNS record
+    /// SSL mode is flexible and the edge certificate is active (rows from the strict days: the
+    /// origin certificate was issued too)
     pub cert_configured: bool,
     pub ns_switched: bool,
-    pub cert_path: Option<String>,     // Path to stored certificate
-    pub cert_key_path: Option<String>, // Path to stored private key
-    /// Outcome of the last add attempt: in_progress, success, dns_failed, cert_failed,
-    /// ns_not_switched, config_error, delete_failed (or unknown for rows from older versions)
+    /// Legacy column from the origin certificate days: new rows leave it empty
+    pub cert_path: Option<String>,
+    /// Legacy column from the origin certificate days: new rows leave it empty
+    pub cert_key_path: Option<String>,
+    /// Outcome of the last add attempt: in_progress, success, dns_failed, ssl_failed,
+    /// ns_not_switched, config_error, delete_failed (or unknown for rows from older versions).
+    /// `cert_failed` is the old name of `ssl_failed` and may still be stored.
     pub status: String,
     /// Step the last attempt stopped at (e.g. "* record")
     pub failed_step: Option<String>,
@@ -161,4 +166,6 @@ pub struct CloudflareMetadata {
     pub last_error: Option<String>,
     /// Cloudflare name servers to switch to while the zone is pending
     pub ns_records: Vec<String>,
+    /// The SSL mode Cloudflare confirmed ("flexible"). Empty for rows from the strict days.
+    pub ssl_mode: Option<String>,
 }

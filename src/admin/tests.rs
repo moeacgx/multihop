@@ -112,7 +112,6 @@ impl App {
                 api_token: "test-token".into(),
                 account_id: "acc".into(),
                 source_ip: "203.0.113.7".parse().unwrap(),
-                cert_dir: certs.clone(),
             },
         );
         let mut vendor = MockVendor::new();
@@ -1521,15 +1520,14 @@ async fn cloudflare_status_lists_the_variables_but_never_their_secrets() {
     let app = App::new("cf-status").await;
     let status = app.get("/admin/api/plugins/cloudflare").await.json();
     let vars = status["config"]["variables"].as_array().unwrap();
-    assert_eq!(vars.len(), 4);
+    assert_eq!(vars.len(), 3);
     let names: Vec<&str> = vars.iter().map(|v| v["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
         [
             "CLOUDFLARE_API_TOKEN",
             "CLOUDFLARE_ACCOUNT_ID",
-            "MULTIHOP_SOURCE_IP",
-            "MULTIHOP_CERT_DIR"
+            "MULTIHOP_SOURCE_IP"
         ]
     );
     // the token and the account ID are never echoed
@@ -2047,12 +2045,11 @@ fn settings_field<'a>(reply: &'a Value, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("没有设置项 {}", key))
 }
 
-fn cf_body(app: &App, token: &str) -> Value {
+fn cf_body(_app: &App, token: &str) -> Value {
     json!({ "settings": {
         "CLOUDFLARE_API_TOKEN": token,
         "CLOUDFLARE_ACCOUNT_ID": "acc",
         "MULTIHOP_SOURCE_IP": "1.2.3.4",
-        "MULTIHOP_CERT_DIR": app.certs.to_string_lossy().to_string(),
     }})
 }
 
@@ -2125,7 +2122,7 @@ async fn plugin_page_shows_both_plugins_as_missing_their_configuration() {
         assert_eq!(p["enabled"], true);
     }
     let cf = plugins.iter().find(|p| p["name"] == "cloudflare").unwrap();
-    assert_eq!(cf["missing"].as_array().unwrap().len(), 4);
+    assert_eq!(cf["missing"].as_array().unwrap().len(), 3);
     let monitor = plugins.iter().find(|p| p["name"] == "monitor").unwrap();
     assert_eq!(monitor["missing"].as_array().unwrap().len(), 1);
 }
@@ -2140,7 +2137,7 @@ async fn saved_secrets_are_never_echoed_and_take_effect_without_a_restart() {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
     assert!(!saved.text.contains(TOKEN), "保存的回复里有令牌明文");
     let body = saved.json();
-    assert_eq!(body["saved"].as_array().unwrap().len(), 4);
+    assert_eq!(body["saved"].as_array().unwrap().len(), 3);
     let token = settings_field(&body, "CLOUDFLARE_API_TOKEN");
     assert_eq!(token["display"], "已设置（末 4 位 1234）");
     assert_eq!(token["source"], "admin");
@@ -2214,7 +2211,6 @@ async fn invalid_settings_are_rejected_and_nothing_is_saved() {
     let app = App::with_settings("plugins-invalid").await;
     let bad = [
         ("MULTIHOP_SOURCE_IP", "abc", "不是合法的"),
-        ("MULTIHOP_CERT_DIR", "certs/relative", "绝对路径"),
         ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "abc", "整数"),
         ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "1.5", "整数"),
         ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "10", "至少 30"),
@@ -2725,4 +2721,202 @@ async fn the_dialogs_are_tabler_modals_and_the_category_editor_opens() {
     assert!(page.contains("data-bs-dismiss=\"modal\""));
     assert!(page.contains("id=\"category-edit-form\""));
     assert!(!page.contains("<dialog"));
+}
+
+fn old_cf_row(
+    domain: &str,
+    status: &str,
+    ssl_mode: Option<&str>,
+) -> crate::storage::CloudflareMetadata {
+    crate::storage::CloudflareMetadata {
+        root_domain: domain.to_string(),
+        zone_id: format!("zone-{}", domain),
+        at_record_id: Some("r1".to_string()),
+        wildcard_record_id: Some("r2".to_string()),
+        cert_configured: true,
+        ns_switched: true,
+        cert_path: Some("/old/origin.pem".to_string()),
+        cert_key_path: Some("/old/origin.key".to_string()),
+        status: status.to_string(),
+        failed_step: if status == "cert_failed" {
+            Some("origin certificate".to_string())
+        } else {
+            None
+        },
+        last_error: None,
+        ns_records: vec![],
+        ssl_mode: ssl_mode.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn cloudflare_and_plugin_pages_no_longer_mention_a_certificate_directory() {
+    let app = App::new("cf-no-certdir").await;
+    let page = app.get("/admin/cloudflare").await.text;
+    assert!(!page.contains("证书目录") && !page.contains("MULTIHOP_CERT_DIR"));
+    assert!(page.contains("灵活模式") && page.contains("80 端口"));
+    assert!(page.contains("MULTIHOP_PORT") && page.contains("没有加密"));
+    assert!(page.contains("灵活（flexible）"));
+    let plugins_page = app.get("/admin/plugins").await.text;
+    assert!(!plugins_page.contains("证书目录") && !plugins_page.contains("MULTIHOP_CERT_DIR"));
+
+    let cards = app.get("/admin/api/plugins").await.json();
+    let cf = cards["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "cloudflare")
+        .unwrap();
+    let missing: Vec<&str> = cf["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
+    assert_eq!(missing, ["API 令牌", "账号 ID", "源站 IP"]);
+    assert!(!cf["status_label"].as_str().unwrap().contains("证书"));
+
+    let settings = app.get(CF_SETTINGS).await.json();
+    assert!(settings["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["key"] != "MULTIHOP_CERT_DIR"));
+}
+
+#[tokio::test]
+async fn a_saved_certificate_directory_from_the_old_version_is_ignored() {
+    let app = App::with_settings("cf-old-certdir").await;
+    crate::runtime::lock(&app.core)
+        .set_plugin_setting("cloudflare", "MULTIHOP_CERT_DIR", Some("/old/certs"))
+        .unwrap();
+    let saved = app.put(CF_SETTINGS, cf_body(&app, "tok-old-1234")).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    let body = saved.json();
+    assert_eq!(body["card"]["status"], "ready");
+    assert!(body["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["key"] != "MULTIHOP_CERT_DIR"));
+    assert!(!saved.text.contains("/old/certs"));
+    let page = app.get("/admin/cloudflare").await.text;
+    assert!(!page.contains("/old/certs") && !page.contains("证书目录"));
+}
+
+#[tokio::test]
+async fn old_status_values_still_show_and_only_non_flexible_domains_get_the_button() {
+    let app = App::new("cf-old-status").await;
+    for name in ["legacy.com", "fresh.com"] {
+        app.add_domain(name, "transit", None).await;
+    }
+    {
+        let mut core = crate::runtime::lock(&app.core);
+        core.storage_mut()
+            .save_cloudflare_metadata(old_cf_row("legacy.com", "cert_failed", None))
+            .unwrap();
+        core.storage_mut()
+            .save_cloudflare_metadata(old_cf_row("fresh.com", "success", Some("flexible")))
+            .unwrap();
+    }
+    let status = app.get("/admin/api/plugins/cloudflare").await.json();
+    let rows = status["domains"].as_array().unwrap();
+    let legacy = rows
+        .iter()
+        .find(|r| r["root_domain"] == "legacy.com")
+        .unwrap();
+    assert_eq!(legacy["status_label"], "SSL 或证书失败");
+    assert_eq!(legacy["failed_step"], "旧流程的证书步骤");
+    assert_eq!(legacy["needs_flexible"], true);
+    let fresh = rows
+        .iter()
+        .find(|r| r["root_domain"] == "fresh.com")
+        .unwrap();
+    assert_eq!(fresh["needs_flexible"], false);
+    assert_eq!(fresh["ssl_mode"], "flexible");
+
+    let page = app.get("/admin/cloudflare").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.text.contains("SSL 或证书失败"));
+    assert_eq!(page.text.matches("cf-ssl-flexible").count(), 1);
+    assert!(page.text.contains("改为灵活模式"));
+}
+
+#[tokio::test]
+async fn the_flexible_button_sets_only_the_ssl_mode_and_updates_the_store() {
+    let app = App::new("cf-ssl-ok").await;
+    app.add_domain("old.com", "transit", None).await;
+    crate::runtime::lock(&app.core)
+        .storage_mut()
+        .save_cloudflare_metadata(old_cf_row("old.com", "success", None))
+        .unwrap();
+
+    let reply = app
+        .post(
+            "/admin/api/plugins/cloudflare/domains/old.com/ssl-flexible",
+            json!({}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let body = reply.json();
+    assert_eq!(body["ssl_mode"], "flexible");
+    assert!(body["message"].as_str().unwrap().contains("灵活"));
+    // nothing but the SSL setting went to Cloudflare
+    assert_eq!(
+        app.cf.state().calls,
+        vec!["set_ssl_mode_flexible zone-old.com".to_string()]
+    );
+    let meta = crate::runtime::lock(&app.core)
+        .storage()
+        .get_cloudflare_metadata("old.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.ssl_mode.as_deref(), Some("flexible"));
+    assert_eq!(meta.status, "success");
+
+    let status = app.get("/admin/api/plugins/cloudflare").await.json();
+    let row = status["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["root_domain"] == "old.com")
+        .unwrap();
+    assert_eq!(row["needs_flexible"], false);
+}
+
+#[tokio::test]
+async fn the_flexible_button_reports_a_chinese_reason_and_keeps_the_stored_state_on_failure() {
+    let app = App::new("cf-ssl-fail").await;
+    app.add_domain("old.com", "transit", None).await;
+    app.add_domain("bare.com", "transit", None).await;
+    crate::runtime::lock(&app.core)
+        .storage_mut()
+        .save_cloudflare_metadata(old_cf_row("old.com", "success", None))
+        .unwrap();
+    app.cf.state().ssl_readback = "strict".to_string();
+
+    let reply = app
+        .post(
+            "/admin/api/plugins/cloudflare/domains/old.com/ssl-flexible",
+            json!({}),
+        )
+        .await;
+    assert!(!reply.status.is_success(), "{}", reply.text);
+    assert!(reply.text.contains("不是灵活"), "{}", reply.text);
+    let meta = crate::runtime::lock(&app.core)
+        .storage()
+        .get_cloudflare_metadata("old.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.ssl_mode, None);
+
+    // a domain that was never connected has no zone to change
+    let reply = app
+        .post(
+            "/admin/api/plugins/cloudflare/domains/bare.com/ssl-flexible",
+            json!({}),
+        )
+        .await;
+    assert!(!reply.status.is_success(), "{}", reply.text);
+    assert!(reply.text.contains("还没有接入"), "{}", reply.text);
 }

@@ -216,7 +216,7 @@ fn pooled_badge(pooled: bool) -> String {
     if pooled {
         "<span class=\"badge bg-green-lt\">已入池</span>".to_string()
     } else {
-        "<span class=\"badge bg-secondary-lt\">未入池</span> <small style=\"color: #6b7280;\">需要 Cloudflare 接入成功（DNS 和证书都好）后才入池，<a href=\"/admin/cloudflare\">去接入</a></small>"
+        "<span class=\"badge bg-secondary-lt\">未入池</span> <small style=\"color: #6b7280;\">需要 Cloudflare 接入成功（DNS、SSL 模式和边缘证书都好）后才入池，<a href=\"/admin/cloudflare\">去接入</a></small>"
             .to_string()
     }
 }
@@ -411,7 +411,7 @@ pub fn dashboard_body(data: &OverviewData) -> String {
 
 pub fn domains_body(domains: &[DomainView]) -> String {
     let mut html = String::from(
-        r##"<div class="alert alert-info"><svg class="icon alert-icon"><use href="#icon-info-circle"/></svg><div class="alert-content">新添加的域名先处于「未入池」，不会被抽取。到 <a href="/admin/cloudflare">Cloudflare</a> 页接入 DNS 和证书成功后才会入池。</div></div>
+        r##"<div class="alert alert-info"><svg class="icon alert-icon"><use href="#icon-info-circle"/></svg><div class="alert-content">新添加的域名先处于「未入池」，不会被抽取。到 <a href="/admin/cloudflare">Cloudflare</a> 页接入成功（DNS、SSL 模式和边缘证书都好）后才会入池。</div></div>
 <div class="card">
 <div class="card-header"><h3 class="card-title">添加域名</h3></div>
 <div class="card-body">
@@ -983,8 +983,8 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
     ));
 
     html.push_str(
-        "<div class=\"alert alert-info\"><svg class=\"icon alert-icon\"><use href=\"#icon-info-circle\"/></svg><div class=\"alert-content\"><strong>接入流程：</strong>写入被代理的 <code>@</code> 和 <code>*</code> 记录，签发源站证书，设置 SSL 为 Full (strict)，确认边缘证书。\
-         DNS 和证书都成功，根域名才会入池。账号里没有这个 Zone 时会自动创建，并在下表显示要切换的 NS；切换 NS 要到域名注册商处手动完成，不能靠接口。NS 生效后再点一次「接入」即可补完。</div></div>",
+        "<div class=\"alert alert-info\"><svg class=\"icon alert-icon\"><use href=\"#icon-info-circle\"/></svg><div class=\"alert-content\"><strong>接入流程：</strong>写入被代理的 <code>@</code> 和 <code>*</code> 记录，把 SSL 设为灵活（flexible）并读回确认，再确认边缘证书。\
+         DNS、SSL 模式和边缘证书都成功，根域名才会入池。账号里没有这个 Zone 时会自动创建，并在下表显示要切换的 NS；切换 NS 要到域名注册商处手动完成，不能靠接口。NS 生效后再点一次「接入」即可补完。</div></div>",
     );
 
     html.push_str(&format!(
@@ -996,7 +996,7 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
     if domains.is_empty() {
         html.push_str("<div class=\"card-body\"><div class=\"empty-state\"><div class=\"empty-state-icon\"><svg class=\"icon\"><use href=\"#icon-folder-off\"/></svg></div><div class=\"empty-state-title\">三个池里还没有域名</div><div class=\"empty-state-text\">请先到<a href=\"/admin/domains\">域名池</a>添加。</div></div></div></div>");
     } else {
-        html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th style=\"width:40px\"><input type=\"checkbox\" data-action=\"select-all\" aria-label=\"全选\" class=\"form-check-input\"></th><th>根域名</th><th>所在池</th><th>入池</th><th>接入状态</th><th>停在哪一步</th><th>原因</th><th>要切换的 NS</th><th>记录 / 证书</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
+        html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th style=\"width:40px\"><input type=\"checkbox\" data-action=\"select-all\" aria-label=\"全选\" class=\"form-check-input\"></th><th>根域名</th><th>所在池</th><th>入池</th><th>接入状态</th><th>停在哪一步</th><th>原因</th><th>要切换的 NS</th><th>SSL 模式</th><th>记录 / 证书</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
         for d in domains {
             let status_class = match d.status.as_deref() {
                 Some("success") => "bg-success-lt",
@@ -1004,9 +1004,22 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
                 Some(_) => "bg-danger-lt",
                 None => "bg-secondary-lt",
             };
+            let ssl = match d.ssl_mode.as_deref() {
+                Some("flexible") => "<span class=\"badge bg-success-lt\">灵活</span>".to_string(),
+                Some(other) => format!("<span class=\"badge bg-warning-lt\">{}</span>", esc(other)),
+                None if d.zone_id.is_some() => {
+                    "<span class=\"badge bg-warning-lt\">不是灵活模式</span>".to_string()
+                }
+                None => "—".to_string(),
+            };
+            let flex = if d.needs_flexible {
+                "<button type=\"button\" class=\"btn btn-sm btn-ghost-primary\" data-action=\"cf-ssl-flexible\">改为灵活模式</button>"
+            } else {
+                ""
+            };
             let records = if d.zone_id.is_some() {
                 format!(
-                    "@ {} / * {} / 证书 {} / NS {}",
+                    "@ {} / * {} / 边缘证书 {} / NS {}",
                     check_icon(d.at_record),
                     check_icon(d.wildcard_record),
                     check_icon(d.cert_configured),
@@ -1027,7 +1040,7 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
             let label = esc(&d.status_label);
             html.push_str(&format!(
                 "<tr data-domain=\"{dom}\"><td><input type=\"checkbox\" class=\"row-check form-check-input\" value=\"{dom}\" aria-label=\"选择 {dom}\"></td><td><code class=\"cell-name\">{dom}</code></td><td>{pool}</td><td>{pooled}</td>\
-                 <td><span class=\"badge {cls}\">{label}</span></td><td>{step}</td><td>{err}</td><td class=\"small\">{ns}</td><td class=\"sub small\">{records}</td>\
+                 <td><span class=\"badge {cls}\">{label}</span></td><td>{step}</td><td>{err}</td><td class=\"small\">{ns}</td><td>{ssl}<div class=\"mt-1\">{flex}</div></td><td class=\"sub small\">{records}</td>\
                  <td><div class=\"cell-actions\"><button type=\"button\" class=\"btn btn-sm btn-tint\" data-action=\"cf-add-one\">{verb}</button></div></td></tr>",
                 dom = esc(&d.root_domain),
                 pool = pool_label(&d.pool),
@@ -1038,6 +1051,8 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
                 err = esc(d.last_error.as_deref().unwrap_or("—")),
                 ns = ns,
                 records = records,
+                ssl = ssl,
+                flex = flex,
                 verb = if d.zone_id.is_some() { "重新接入" } else { "接入" },
             ));
         }

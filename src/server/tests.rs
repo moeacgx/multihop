@@ -105,7 +105,6 @@ fn app_with_pools(transit: &[&str], exit: &[&str]) -> App {
                     api_token: "test-token".into(),
                     account_id: "acc".into(),
                     source_ip: "203.0.113.7".parse().unwrap(),
-                    cert_dir: db_path.with_extension("certs"),
                 },
             ),
         ),

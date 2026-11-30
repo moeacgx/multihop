@@ -15,12 +15,11 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn core_with(storage: Storage, mock: &MockClient, certs: &Path) -> Core {
+fn core_with(storage: Storage, mock: &MockClient, _scratch: &Path) -> Core {
     let config = CloudflareConfig {
         api_token: "test-token".into(),
         account_id: "acc".into(),
         source_ip: "203.0.113.7".parse().unwrap(),
-        cert_dir: certs.to_path_buf(),
     };
     let plugin = CloudflarePlugin::with_client(Box::new(mock.clone()), config);
     Core::with_storage(storage, PluginHost::with_cloudflare(plugin))
@@ -74,7 +73,8 @@ fn success_pools_the_domain_and_stores_ids() {
     assert_eq!(meta.zone_id, "zone-example.com");
     assert!(meta.at_record_id.is_some() && meta.wildcard_record_id.is_some());
     assert!(meta.cert_configured && meta.ns_switched);
-    assert!(meta.cert_path.is_some() && meta.cert_key_path.is_some());
+    assert!(meta.cert_path.is_none() && meta.cert_key_path.is_none());
+    assert_eq!(meta.ssl_mode.as_deref(), Some("flexible"));
     assert_eq!(meta.status, "success");
     fs::remove_dir_all(&dir).ok();
 }
@@ -91,7 +91,7 @@ fn dns_failure_keeps_the_domain_out_and_the_written_record_stored() {
     assert!(!out.pooled);
     assert_eq!(out.status, DnsAndCertStatus::DnsFailed);
     assert_eq!(out.failed_step, Some(AddStep::WildcardRecord));
-    assert!(out.reason.as_deref().unwrap().contains("* record"));
+    assert!(out.reason.as_deref().unwrap().contains("* 记录"));
     assert!(!is_pooled(&core, "example.com"));
 
     let meta = metadata(&core, "example.com");
@@ -111,21 +111,22 @@ fn dns_failure_keeps_the_domain_out_and_the_written_record_stored() {
 }
 
 #[test]
-fn certificate_failure_keeps_the_domain_out() {
-    let (mut core, mock, dir) = setup("cert-fail");
+fn ssl_failure_keeps_the_domain_out_and_is_stored_as_ssl_failed() {
+    let (mut core, mock, dir) = setup("ssl-fail");
     mock.add_zone("example.com", "active");
-    mock.state().fail_origin_cert = true;
+    mock.state().ssl_readback = "strict".to_string();
 
     let out = core.add_cloudflare_domain("example.com");
     assert!(!out.pooled);
-    assert_eq!(out.status, DnsAndCertStatus::CertFailed);
-    assert_eq!(out.failed_step, Some(AddStep::OriginCert));
+    assert_eq!(out.status, DnsAndCertStatus::SslFailed);
+    assert_eq!(out.failed_step, Some(AddStep::SslMode));
     assert!(!is_pooled(&core, "example.com"));
 
     let meta = metadata(&core, "example.com");
     assert!(!meta.cert_configured);
     assert!(meta.at_record_id.is_some() && meta.wildcard_record_id.is_some());
-    assert_eq!(meta.status, "cert_failed");
+    assert_eq!(meta.status, "ssl_failed");
+    assert!(meta.ssl_mode.is_none());
     fs::remove_dir_all(&dir).ok();
 }
 

@@ -1,9 +1,8 @@
-//! Cloudflare plugin: zone, proxied `@` and `*` records, origin and edge certificates.
-//! Behaviour is described in `docs/plugins/cloudflare.md`.
+//! Cloudflare plugin: zone, proxied `@` and `*` records, SSL mode flexible and the edge
+//! certificate. Behaviour is described in `docs/plugins/cloudflare.md`.
 #![allow(dead_code)]
 
 mod add;
-mod cert;
 mod client;
 mod config;
 mod plugin;
@@ -14,7 +13,7 @@ mod tests;
 mod types;
 
 #[allow(unused_imports)]
-pub use config::{CloudflareConfig, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
+pub use config::{CloudflareConfig, ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_SOURCE_IP};
 #[allow(unused_imports)]
 pub use plugin::CloudflarePlugin;
 #[allow(unused_imports)]

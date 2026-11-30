@@ -5,15 +5,15 @@ use thiserror::Error;
 /// Outcome of one add attempt for a root domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsAndCertStatus {
-    /// Zone active, @ and * written, origin certificate issued, SSL mode Full (strict), edge certificate active
+    /// Zone active, @ and * written, SSL mode flexible, edge certificate active
     Success,
     /// Zone lookup/creation or an @ / * record failed
     DnsFailed,
-    /// Origin certificate, SSL mode or edge certificate failed
-    CertFailed,
+    /// SSL mode or edge certificate failed
+    SslFailed,
     /// Zone exists but is not active yet: the NS has not been switched to Cloudflare
     NsNotSwitched,
-    /// Environment configuration is missing or invalid; nothing was attempted
+    /// Configuration is missing or invalid; nothing was attempted
     ConfigError,
 }
 
@@ -23,20 +23,30 @@ pub enum AddStep {
     Zone,
     AtRecord,
     WildcardRecord,
-    OriginCert,
     SslMode,
     EdgeCert,
 }
 
 impl AddStep {
+    /// The value stored in `cloudflare_metadata.failed_step`
     pub fn label(self) -> &'static str {
         match self {
             AddStep::Zone => "zone",
             AddStep::AtRecord => "@ record",
             AddStep::WildcardRecord => "* record",
-            AddStep::OriginCert => "origin certificate",
             AddStep::SslMode => "SSL mode",
             AddStep::EdgeCert => "edge certificate",
+        }
+    }
+
+    /// The name used in the Chinese reason text
+    pub fn zh(self) -> &'static str {
+        match self {
+            AddStep::Zone => "Zone",
+            AddStep::AtRecord => "@ 记录",
+            AddStep::WildcardRecord => "* 记录",
+            AddStep::SslMode => "SSL 模式",
+            AddStep::EdgeCert => "边缘证书",
         }
     }
 }
@@ -58,12 +68,12 @@ pub struct OperationResult {
     pub ns_records: Option<Vec<String>>,
     pub at_record_id: Option<String>,
     pub wildcard_record_id: Option<String>,
-    /// Origin certificate issued, SSL mode strict and edge certificate active
+    /// SSL mode is flexible and the edge certificate is active
     pub cert_configured: bool,
     /// Zone status is active
     pub ns_switched: bool,
-    pub cert_path: Option<String>,
-    pub key_path: Option<String>,
+    /// The SSL mode Cloudflare confirmed ("flexible") once that step succeeded
+    pub ssl_mode: Option<String>,
 }
 
 impl OperationResult {
@@ -80,8 +90,7 @@ impl OperationResult {
             wildcard_record_id: None,
             cert_configured: false,
             ns_switched: false,
-            cert_path: None,
-            key_path: None,
+            ssl_mode: None,
         }
     }
 
@@ -89,7 +98,7 @@ impl OperationResult {
     pub fn fail(mut self, status: DnsAndCertStatus, step: AddStep, error: impl ToString) -> Self {
         self.status = status;
         self.failed_step = Some(step);
-        self.reason = Some(format!("{} failed: {}", step.label(), error.to_string()));
+        self.reason = Some(format!("{}这一步失败：{}", step.zh(), error.to_string()));
         self
     }
 }
@@ -115,7 +124,7 @@ pub enum CloudflareError {
     ApiError(String),
     #[error("DNS record operation failed: {0}")]
     DnsRecordFailed(String),
-    #[error("Certificate operation failed: {0}")]
+    #[error("{0}")]
     CertificateFailed(String),
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
@@ -147,8 +156,6 @@ pub struct DnsRecord {
     pub proxied: bool,
 }
 
-/// HTTP client trait so the plugin logic can be tested without real requests.
-/// `RealHttpClient` (client.rs) implements it against the Cloudflare v4 API; tests use a mock.
 /// Why a token check failed. The raw answer of Cloudflare is not kept: it is not shown to the
 /// admin and could carry details that do not belong in a page or a log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +183,8 @@ impl VerifyError {
     }
 }
 
+/// HTTP client trait so the plugin logic can be tested without real requests.
+/// `RealHttpClient` (client.rs) implements it against the Cloudflare v4 API; tests use a mock.
 pub trait HttpClient: Send + Sync {
     /// Check the token. https://developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/
     fn verify_token(&self, token: &str) -> Result<(), VerifyError>;
@@ -220,19 +229,11 @@ pub trait HttpClient: Send + Sync {
         token: &str,
     ) -> Result<(), CloudflareError>;
 
-    /// Sign a CSR with Cloudflare Origin CA and return the certificate PEM.
-    /// https://developers.cloudflare.com/api/resources/origin_ca_certificates/methods/create/
-    fn issue_origin_certificate(
-        &self,
-        hostnames: &[String],
-        csr_pem: &str,
-        token: &str,
-    ) -> Result<String, CloudflareError>;
-
-    /// Set the zone SSL mode to Full (strict).
+    /// Set the zone SSL mode to flexible and read it back. Anything but `flexible` in the
+    /// answer is an error with a Chinese reason.
     /// https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/edit/
     /// https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/
-    fn set_ssl_mode_strict(&self, zone_id: &str, token: &str) -> Result<(), CloudflareError>;
+    fn set_ssl_mode_flexible(&self, zone_id: &str, token: &str) -> Result<(), CloudflareError>;
 
     /// True when Cloudflare's universal edge certificate covers all `hostnames` and is active.
     /// https://developers.cloudflare.com/api/resources/ssl/subresources/certificate_packs/methods/list/

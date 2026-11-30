@@ -524,8 +524,8 @@ impl Storage {
     pub fn save_cloudflare_metadata(&mut self, metadata: CloudflareMetadata) -> StorageResult<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO cloudflare_metadata
-             (root_domain, zone_id, at_record_id, wildcard_record_id, cert_configured, ns_switched, cert_path, cert_key_path, status, failed_step, last_error, ns_records)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             (root_domain, zone_id, at_record_id, wildcard_record_id, cert_configured, ns_switched, cert_path, cert_key_path, status, failed_step, last_error, ns_records, ssl_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             (
                 &metadata.root_domain,
                 &metadata.zone_id,
@@ -543,6 +543,7 @@ impl Storage {
                 } else {
                     Some(metadata.ns_records.join(","))
                 },
+                &metadata.ssl_mode,
             ),
         )?;
         Ok(())
@@ -574,7 +575,7 @@ impl Storage {
         let row = self
             .conn
             .query_row(
-                "SELECT root_domain, zone_id, at_record_id, wildcard_record_id, cert_configured, ns_switched, cert_path, cert_key_path, status, failed_step, last_error, ns_records
+                "SELECT root_domain, zone_id, at_record_id, wildcard_record_id, cert_configured, ns_switched, cert_path, cert_key_path, status, failed_step, last_error, ns_records, ssl_mode
                  FROM cloudflare_metadata WHERE root_domain = ?1",
                 [root_domain],
                 |row| {
@@ -588,6 +589,7 @@ impl Storage {
                         cert_path: row.get(6)?,
                         cert_key_path: row.get(7)?,
                         status: row.get(8)?,
+                        ssl_mode: row.get(12)?,
                         failed_step: row.get(9)?,
                         last_error: row.get(10)?,
                         ns_records: row

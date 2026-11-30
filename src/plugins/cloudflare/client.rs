@@ -257,54 +257,47 @@ impl HttpClient for RealHttpClient {
             .map_err(CloudflareError::DnsRecordFailed)
     }
 
-    fn issue_origin_certificate(
-        &self,
-        hostnames: &[String],
-        csr_pem: &str,
-        token: &str,
-    ) -> Result<String, CloudflareError> {
-        // https://developers.cloudflare.com/api/resources/origin_ca_certificates/methods/create/
-        // 5475 days = 15 years, the longest Origin CA validity.
-        let body = json!({
-            "hostnames": hostnames,
-            "request_type": "origin-ecc",
-            "requested_validity": 5475,
-            "csr": csr_pem
-        });
-        let reply = self.call(Method::POST, "/certificates", &[], Some(body), token)?;
-        let result = reply
-            .into_result("issue origin certificate")
-            .map_err(CloudflareError::CertificateFailed)?;
-        text(&result, "certificate")
-            .filter(|cert| !cert.trim().is_empty())
-            .ok_or_else(|| {
-                CloudflareError::CertificateFailed(
-                    "issue origin certificate: response has no certificate".to_string(),
-                )
-            })
-    }
-
-    fn set_ssl_mode_strict(&self, zone_id: &str, token: &str) -> Result<(), CloudflareError> {
+    fn set_ssl_mode_flexible(&self, zone_id: &str, token: &str) -> Result<(), CloudflareError> {
         // https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/edit/
-        // The API value for Full (strict) is "strict" ("full" is plain Full).
+        // The API value for Flexible is "flexible". The setting is changed with PATCH and then
+        // read back with GET; only a confirmed "flexible" counts as done.
         let path = format!("/zones/{}/settings/ssl", zone_id);
-        let reply = self.call(
-            Method::PATCH,
-            &path,
-            &[],
-            Some(json!({ "value": "strict" })),
-            token,
-        )?;
+        let failed = |what: &str, e: &dyn std::fmt::Display| {
+            CloudflareError::CertificateFailed(format!("{}没有成功：{}", what, e))
+        };
+        let confirm = |what: &str, result: &Value| match text(result, "value").as_deref() {
+            Some("flexible") => Ok(()),
+            Some(other) => Err(CloudflareError::CertificateFailed(format!(
+                "{}：Cloudflare 回报的 SSL 模式是 {}，不是灵活（flexible）",
+                what, other
+            ))),
+            None => Err(CloudflareError::CertificateFailed(format!(
+                "{}：Cloudflare 的返回里没有 SSL 模式，无法确认",
+                what
+            ))),
+        };
+
+        let reply = self
+            .call(
+                Method::PATCH,
+                &path,
+                &[],
+                Some(json!({ "value": "flexible" })),
+                token,
+            )
+            .map_err(|e| failed("设置 SSL 模式", &e))?;
         let result = reply
             .into_result("set SSL mode")
-            .map_err(CloudflareError::CertificateFailed)?;
-        match text(&result, "value").as_deref() {
-            Some("strict") => Ok(()),
-            other => Err(CloudflareError::CertificateFailed(format!(
-                "set SSL mode: Cloudflare reports {:?} instead of strict",
-                other
-            ))),
-        }
+            .map_err(|e| failed("设置 SSL 模式", &e))?;
+        confirm("设置 SSL 模式", &result)?;
+
+        let reply = self
+            .call(Method::GET, &path, &[], None, token)
+            .map_err(|e| failed("读回 SSL 模式", &e))?;
+        let result = reply
+            .into_result("read SSL mode")
+            .map_err(|e| failed("读回 SSL 模式", &e))?;
+        confirm("读回 SSL 模式", &result)
     }
 
     fn edge_certificate_active(

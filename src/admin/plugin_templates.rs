@@ -141,6 +141,13 @@ fn field_html(f: &FieldView) -> String {
     )
 }
 
+/// The note on top of the Cloudflare page: the SSL mode is flexible, so the origin needs port 80
+/// and no certificate.
+pub fn flexible_notice() -> String {
+    r##"<div class="alert alert-info"><svg class="icon alert-icon"><use href="#icon-info-circle"/></svg><div class="alert-content"><strong>灵活模式，不需要源站证书：</strong>访客到 Cloudflare 是 HTTPS，Cloudflare 到你的服务器是 HTTP，所以不用在服务器上放证书。Cloudflare 用 HTTP 的 80 端口回源，本程序默认监听 3000，所以要让服务器的 80 端口转到本程序：用 nginx 或 Caddy 反代，或把 <code>MULTIHOP_PORT</code> 设成 80。另外要注意：回源这一段没有加密。</div></div>"##
+        .to_string()
+}
+
 /// The settings card of one plugin page: status, one box per setting, save, and for Cloudflare
 /// the connection test
 pub fn settings_card(card: &PluginCard, fields: &[FieldView]) -> String {

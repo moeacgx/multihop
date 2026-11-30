@@ -8,7 +8,7 @@ pub use cloudflare::{
     DnsRecord, HttpClient, OperationResult, ZoneInfo,
 };
 #[allow(unused_imports)]
-pub use cloudflare::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
+pub use cloudflare::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_SOURCE_IP};
 pub use monitor::{DomainColor, MonitorPlugin, ENV_BOCE_API_KEY};
 pub use settings::{PluginSettings, Source};
 
