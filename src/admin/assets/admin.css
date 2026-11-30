@@ -1593,6 +1593,108 @@ textarea.form-control {
   }
 }
 
+/* 浏览统计：搜索短链 */
+#stats-urls [hidden] {
+  display: none !important;
+}
+/* 桌面宽度下搜索框、分类标签和下拉框排成一行，标签不和下拉框分开 */
+#stats-urls .card-actions {
+  flex-wrap: nowrap;
+}
+#stats-urls .card-actions .page-toolbar-label {
+  white-space: nowrap;
+}
+#stats-urls .card-actions .form-select {
+  flex: 0 0 auto;
+}
+.stats-search {
+  position: relative;
+  display: flex;
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 380px;
+}
+.stats-search .input-group-text {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 11px;
+  border: 1px solid var(--mh-line);
+  border-right: 0;
+  border-radius: var(--mh-radius-ctl) 0 0 var(--mh-radius-ctl);
+  color: var(--mh-text-3);
+  background: var(--mh-surface);
+}
+.stats-search:focus-within .input-group-text {
+  border-color: var(--mh-primary);
+}
+.stats-search .form-control {
+  flex: 1 1 auto;
+  width: 1%;
+  min-width: 0;
+  padding-right: 40px;
+  border-radius: 0 var(--mh-radius-ctl) var(--mh-radius-ctl) 0;
+}
+.stats-search .form-control::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  display: none;
+}
+.stats-search-clear {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0 var(--mh-radius-ctl) var(--mh-radius-ctl) 0;
+  color: var(--mh-text-3);
+  background: transparent;
+  cursor: pointer;
+}
+.stats-search-clear:hover {
+  color: var(--mh-text);
+}
+.stats-search-clear:focus-visible {
+  outline: 2px solid var(--mh-primary);
+  outline-offset: -2px;
+}
+.cell-target {
+  display: block;
+  max-width: 34ch;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mh-text-3);
+}
+@media (max-width: 640px) {
+  #stats-urls .card-actions {
+    flex-wrap: wrap;
+  }
+  .stats-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .stats-search .form-control {
+    font-size: 16px;
+  }
+  #stats-root .cell-target {
+    display: -webkit-box;
+    max-width: 100%;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 11px;
+    line-height: 1.35;
+  }
+}
+
 /* ========== 插件管理与插件设置 ========== */
 
 .plugin-grid {

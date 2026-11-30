@@ -31,6 +31,10 @@ pub struct UrlRow {
     pub name: String,
     pub entry_domain: String,
     pub short_url: Option<String>,
+    /// The code in the short link; none when the link has no address under its current entry
+    pub short_code: Option<String>,
+    /// Where the link goes: the same text as `link` on the short-link list
+    pub target_url: String,
     pub categories: Vec<String>,
     #[serde(flatten)]
     pub stats: PeriodStats,
@@ -100,6 +104,8 @@ pub fn build_stats(
             name: u.name,
             entry_domain: u.entry_domain,
             short_url: u.short_url,
+            short_code: u.short_code,
+            target_url: u.link,
             categories: u.categories.into_iter().map(|c| c.name).collect(),
         })
         .collect();

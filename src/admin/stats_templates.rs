@@ -76,7 +76,20 @@ fn entries_card(view: &StatsView) -> String {
     html
 }
 
+/// The search box in the header of the short-link card. It looks at the name, the short code,
+/// the entry address and the target address; the filtering is in `assets/admin.js`
+/// (`initStatsSearch`), the page only provides the field and the clear button.
+const STATS_SEARCH_BOX: &str = r##"<div class="input-group stats-search"><span class="input-group-text" aria-hidden="true"><svg class="icon"><use href="#icon-search"/></svg></span><input type="search" id="stats-search" class="form-control" placeholder="搜索名称、短码、入口或目标网址" aria-label="搜索短链" aria-keyshortcuts="/" autocomplete="off" spellcheck="false" enterkeyhint="search"><button type="button" class="stats-search-clear" id="stats-search-clear" aria-label="清除搜索" title="清除搜索（Esc）" hidden><svg class="icon"><use href="#icon-x"/></svg></button></div>"##;
+
+/// Shown in place of the table while the search matches no short link
+const STATS_SEARCH_EMPTY: &str = r##"<div class="card-body" id="stats-empty" hidden><div class="empty-state"><div class="empty-state-icon"><svg class="icon"><use href="#icon-search"/></svg></div><div class="empty-state-title">没有匹配的短链</div><div class="empty-state-text">换个关键词试试，或点 × 清除搜索。</div></div></div>"##;
+
 fn urls_card(view: &StatsView, categories: &[CategoryView], current: Option<i64>) -> String {
+    let search = if view.urls.is_empty() {
+        ""
+    } else {
+        STATS_SEARCH_BOX
+    };
     let mut options = format!(
         "<option value=\"\"{}>全部分类</option>",
         if current.is_none() { " selected" } else { "" }
@@ -94,8 +107,8 @@ fn urls_card(view: &StatsView, categories: &[CategoryView], current: Option<i64>
         ));
     }
     let mut html = format!(
-        "<section class=\"card\" id=\"stats-urls\"><div class=\"card-header\"><h3 class=\"card-title\">按短链<span class=\"card-sub\">共 {} 条，按近 30 天倒序</span></h3>\
-         <div class=\"card-actions\"><label class=\"page-toolbar-label\" for=\"stats-category\">分类筛选：</label><select id=\"stats-category\" class=\"form-select\" style=\"width:auto;max-width:200px\">{}</select></div></div>",
+        "<section class=\"card\" id=\"stats-urls\"><div class=\"card-header\"><h3 class=\"card-title\">按短链<span class=\"card-sub\" id=\"stats-count\">共 {} 条，按近 30 天倒序</span></h3>\
+         <div class=\"card-actions\">{search}<label class=\"page-toolbar-label\" for=\"stats-category\">分类筛选：</label><select id=\"stats-category\" class=\"form-select\" style=\"width:auto;max-width:200px\">{}</select></div></div>",
         view.urls.len(),
         options
     );
@@ -118,17 +131,21 @@ fn urls_card(view: &StatsView, categories: &[CategoryView], current: Option<i64>
     for (i, row) in view.urls.iter().enumerate() {
         let last30 = &row.stats.last_30_days;
         html.push_str(&format!(
-            "<tr data-i=\"{i}\" data-human30=\"{h}\" data-all30=\"{t}\" data-bot30=\"{b}\"><td><strong>{name}</strong><span class=\"addr-m\">{addr}</span></td><td class=\"nowrap col-addr\"><code class=\"cell-name\">{addr}</code></td>{cells}</tr>",
+            "<tr data-i=\"{i}\" data-human30=\"{h}\" data-all30=\"{t}\" data-bot30=\"{b}\" data-name=\"{name}\" data-code=\"{code}\" data-entry=\"{addr}\" data-target=\"{target}\"><td><strong>{name}</strong><span class=\"cell-target\" title=\"{target}\">{target}</span><span class=\"addr-m\">{addr}</span></td><td class=\"nowrap col-addr\"><code class=\"cell-name\">{addr}</code></td>{cells}</tr>",
             i = i,
             h = last30.human,
             t = last30.total(),
             b = last30.bot,
             name = esc(&row.name),
+            code = esc(row.short_code.as_deref().unwrap_or("")),
+            target = esc(&row.target_url),
             addr = esc(row.short_url.as_deref().unwrap_or(&row.entry_domain)),
             cells = period_cells(&row.stats)
         ));
     }
-    html.push_str("</tbody></table></div></section>");
+    html.push_str("</tbody></table></div>");
+    html.push_str(STATS_SEARCH_EMPTY);
+    html.push_str("</section>");
     html
 }
 
