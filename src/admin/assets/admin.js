@@ -498,7 +498,7 @@
   // ---------- Cloudflare 页 ----------
   function cloudflareAdd(list, button) {
     if ($('#cf-card').dataset.ready !== 'true') {
-      toast('Cloudflare 的环境变量还没有配置完整，请先按上方「配置」补齐并重启服务', 'err');
+      toast('Cloudflare 的配置还没有填完整，请先在上方「设置」里补齐，保存后不用重启', 'err');
       return;
     }
     if (!window.confirm('将把 ' + list.length + ' 个域名接入 Cloudflare：写入 @ 和 * 解析记录并配置证书。这可能需要几十秒，确定开始吗？')) { return; }
@@ -579,6 +579,184 @@
     }
   }
 
+  // ---------- 插件管理与插件设置（这一段的函数名都带 plugin 前缀） ----------
+  function pluginBusy(button, on) {
+    if (!button) { return; }
+    if (on) {
+      button.dataset.html = button.innerHTML;
+      button.disabled = true;
+      button.textContent = '处理中…';
+    } else {
+      button.disabled = false;
+      if (button.dataset.html) { button.innerHTML = button.dataset.html; }
+    }
+  }
+
+  function pluginConfirm(opts) {
+    return new Promise(function (resolve) {
+      var overlay = document.createElement('div');
+      overlay.className = 'modal show';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      var card = document.createElement('div');
+      card.className = 'modal-card';
+      var head = document.createElement('div');
+      head.className = 'modal-head';
+      var title = document.createElement('h3');
+      title.className = 'modal-title';
+      title.textContent = opts.title;
+      head.appendChild(title);
+      var body = document.createElement('div');
+      body.className = 'modal-body';
+      body.textContent = opts.message;
+      var foot = document.createElement('div');
+      foot.className = 'modal-foot';
+      var cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn';
+      cancel.textContent = '取消';
+      var ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'btn ' + (opts.danger ? 'btn-danger' : 'btn-primary');
+      ok.textContent = opts.okText || '确定';
+      foot.appendChild(cancel);
+      foot.appendChild(ok);
+      card.appendChild(head);
+      card.appendChild(body);
+      card.appendChild(foot);
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+
+      function onKey(e) { if (e.key === 'Escape') { done(false); } }
+      function done(value) {
+        document.removeEventListener('keydown', onKey);
+        overlay.remove();
+        resolve(value);
+      }
+      document.addEventListener('keydown', onKey);
+      cancel.addEventListener('click', function () { done(false); });
+      ok.addEventListener('click', function () { done(true); });
+      overlay.addEventListener('click', function (e) { if (e.target === overlay) { done(false); } });
+      ok.focus();
+    });
+  }
+
+  function pluginShowResult(ok, text) {
+    var box = $('#plugin-verify-result');
+    if (!box) { toast(text, ok ? 'ok' : 'err'); return; }
+    box.innerHTML = '';
+    var alertEl = document.createElement('div');
+    alertEl.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
+    alertEl.innerHTML = '<svg class="icon alert-icon"><use href="#icon-' + (ok ? 'circle-check' : 'alert-circle') + '"/></svg>';
+    var content = document.createElement('div');
+    content.className = 'alert-content';
+    content.textContent = text;
+    alertEl.appendChild(content);
+    box.appendChild(alertEl);
+  }
+
+  function pluginValidateForm(form) {
+    clearErrors(form);
+    var dir = form.elements.MULTIHOP_CERT_DIR;
+    if (dir && dir.value.trim() && !/^([\\/]|[A-Za-z]:[\\/])/.test(dir.value.trim())) {
+      setError(dir, '证书目录必须是绝对路径，例如 /var/lib/multihop/certs');
+    }
+    var gap = form.elements.MULTIHOP_CLOUDFLARE_SYNC_SECS;
+    if (gap && gap.value.trim()) {
+      var text = gap.value.trim();
+      if (!/^\d+$/.test(text)) { setError(gap, '同步间隔必须是整数（秒）'); }
+      else if (Number(text) < 30) { setError(gap, '同步间隔至少 30 秒'); }
+    }
+    if ($('.form-group .is-invalid', form)) { firstInvalid(form); return false; }
+    return true;
+  }
+
+  function pluginInitForm() {
+    var form = $('#plugin-form');
+    if (!form) { return; }
+    var plugin = form.dataset.plugin;
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!pluginValidateForm(form)) { return; }
+      var settings = {};
+      var count = 0;
+      $$('.plugin-field input', form).forEach(function (input) {
+        var value = input.value.trim();
+        if (value) { settings[input.name] = value; count += 1; }
+      });
+      if (!count) { pluginShowResult(false, '没有填写要修改的内容。密钥框留空表示不修改。'); return; }
+      var button = $('button[type=submit]', form);
+      pluginBusy(button, true);
+      api('PUT', '/admin/api/plugins/' + encodeURIComponent(plugin) + '/settings', { settings: settings }).then(function () {
+        flash('设置已保存，不用重启，下一轮就会用新值');
+        location.reload();
+      }, function (err) {
+        pluginBusy(button, false);
+        pluginShowResult(false, (err && err.message) || '保存失败');
+      });
+    });
+
+    form.addEventListener('click', function (e) {
+      var clear = e.target.closest ? e.target.closest('[data-plugin-clear]') : null;
+      if (clear) {
+        var key = clear.dataset.pluginClear;
+        var secret = clear.dataset.secret === 'true';
+        pluginConfirm({
+          title: '清除后台设置',
+          message: '确定清除「' + clear.dataset.label + '」的后台设置吗？清除后插件改读环境变量' + (secret ? '，保存过的密钥会被删除，不能找回。' : '。'),
+          okText: '清除',
+          danger: true
+        }).then(function (yes) {
+          if (!yes) { return; }
+          api('DELETE', '/admin/api/plugins/' + encodeURIComponent(plugin) + '/settings/' + encodeURIComponent(key)).then(function () {
+            flash('已清除后台设置，改读环境变量');
+            location.reload();
+          }, fail);
+        });
+        return;
+      }
+      var verify = e.target.closest ? e.target.closest('[data-plugin-verify]') : null;
+      if (verify) {
+        pluginBusy(verify, true);
+        pluginShowResult(true, '正在连接 Cloudflare…');
+        api('POST', '/admin/api/plugins/cloudflare/verify').then(function (res) {
+          pluginBusy(verify, false);
+          pluginShowResult(res.ok, res.message);
+        }, function (err) {
+          pluginBusy(verify, false);
+          pluginShowResult(false, (err && err.message) || '测试连接失败');
+        });
+      }
+    });
+  }
+
+  function pluginInitCards() {
+    $$('input[data-plugin-toggle]').forEach(function (input) {
+      input.addEventListener('change', function () {
+        var card = input.closest('.plugin-card');
+        var name = card.dataset.plugin;
+        var want = input.checked;
+        function send() {
+          input.disabled = true;
+          api('PUT', '/admin/api/plugins/' + encodeURIComponent(name) + '/enabled', { enabled: want }).then(function (res) {
+            input.disabled = false;
+            var badge = $('[data-role="plugin-status"]', card);
+            badge.textContent = res.status_label;
+            badge.className = 'badge ' + (res.status === 'ready' ? 'bg-success-lt' : res.status === 'missing' ? 'bg-warning-lt' : 'bg-secondary-lt');
+            toast(card.dataset.label + (want ? '已启用，下一轮定时任务开始工作' : '已停用，定时任务每一轮都会跳过'));
+          }, function (err) { input.disabled = false; input.checked = !want; fail(err); });
+        }
+        if (want) { send(); return; }
+        pluginConfirm({
+          title: '停用插件',
+          message: '确定停用「' + card.dataset.label + '」吗？停用后它的定时任务每一轮都跳过，随时可以再启用。',
+          okText: '停用',
+          danger: true
+        }).then(function (yes) { if (yes) { send(); } else { input.checked = true; } });
+      });
+    });
+  }
+
   // ---------- 启动 ----------
   var inits = {
     domains: initDomains,
@@ -590,4 +768,6 @@
   if (inits[page]) { inits[page](); }
   if ($('#url-form')) { initUrlForm(); }
   if (page === 'switches') { initSwitches(); }
+  if (page === 'plugins') { pluginInitCards(); }
+  if ($('#plugin-form')) { pluginInitForm(); }
 })();

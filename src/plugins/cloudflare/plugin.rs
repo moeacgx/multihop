@@ -4,20 +4,39 @@
 
 use super::client::RealHttpClient;
 use super::config::CloudflareConfig;
-use super::types::{CloudflareError, DeleteOutcome, HttpClient, OperationResult};
+use super::config::ENV_API_TOKEN;
+use super::types::{CloudflareError, DeleteOutcome, HttpClient, OperationResult, VerifyError};
+use crate::plugins::settings::PluginSettings;
 
 pub struct CloudflarePlugin {
     pub(super) http: Box<dyn HttpClient>,
     config_override: Option<CloudflareConfig>,
+    settings: PluginSettings,
 }
 
 impl CloudflarePlugin {
-    /// Real Cloudflare client. Configuration is read from the environment on every operation,
-    /// so creating the plugin needs no variables and does no I/O.
+    /// Real Cloudflare client, reading the process environment. Configuration is read on every
+    /// operation, so creating the plugin needs no variables and does no I/O.
     pub fn new() -> Self {
+        Self::with_settings(PluginSettings::new())
+    }
+
+    /// Real Cloudflare client. Every operation reads the admin settings first and the
+    /// environment variables second, so a saved change is used by the next operation.
+    pub fn with_settings(settings: PluginSettings) -> Self {
         Self {
             http: Box::new(RealHttpClient::new()),
             config_override: None,
+            settings,
+        }
+    }
+
+    /// Custom client reading its configuration from `settings` (tests)
+    pub fn with_client_and_settings(http: Box<dyn HttpClient>, settings: PluginSettings) -> Self {
+        Self {
+            http,
+            config_override: None,
+            settings,
         }
     }
 
@@ -26,13 +45,27 @@ impl CloudflarePlugin {
         Self {
             http,
             config_override: Some(config),
+            settings: PluginSettings::new(),
         }
     }
 
     pub(super) fn config(&self) -> Result<CloudflareConfig, CloudflareError> {
         match &self.config_override {
             Some(config) => Ok(config.clone()),
-            None => CloudflareConfig::from_env(),
+            None => CloudflareConfig::from_lookup(|name| self.settings.lookup(name)),
+        }
+    }
+
+    /// Ask Cloudflare whether the configured token is valid (GET /user/tokens/verify). Only the
+    /// token is needed, not the rest of the configuration.
+    pub fn verify_connection(&self) -> Result<(), VerifyError> {
+        let token = match &self.config_override {
+            Some(config) => Some(config.api_token.clone()),
+            None => self.settings.lookup(ENV_API_TOKEN),
+        };
+        match token {
+            Some(token) => self.http.verify_token(&token),
+            None => Err(VerifyError::NoToken),
         }
     }
 

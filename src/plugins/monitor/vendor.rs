@@ -2,8 +2,7 @@ use crate::plugins::monitor::types::ProvinceResult;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::env;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -105,16 +104,21 @@ struct BoceHijackNodeResult {
 pub struct BoceVendor {
     /// Built on first use, so creating the vendor and dropping it need no HTTP runtime
     client: OnceLock<Client>,
-    api_key: Option<String>,
+    /// Read on every call, so a key saved in the admin takes effect without a restart
+    api_key: KeySource,
     #[cfg(test)]
     base_url: String,
 }
 
+/// Where the vendor gets its key from, asked at every call
+pub type KeySource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 impl BoceVendor {
-    pub fn new() -> Self {
+    /// The key comes from `key_source` (admin settings first, then BOCE_API_KEY)
+    pub fn new(key_source: KeySource) -> Self {
         Self {
             client: OnceLock::new(),
-            api_key: env::var("BOCE_API_KEY").ok(),
+            api_key: key_source,
             #[cfg(test)]
             base_url: "https://api.boce.com".to_string(),
         }
@@ -124,8 +128,8 @@ impl BoceVendor {
         self.client.get_or_init(Client::new)
     }
 
-    fn get_api_key(&self) -> VendorResult<&str> {
-        self.api_key.as_deref().ok_or(VendorError::MissingApiKey)
+    fn get_api_key(&self) -> VendorResult<String> {
+        (self.api_key)().ok_or(VendorError::MissingApiKey)
     }
 
     #[cfg(test)]
@@ -463,7 +467,7 @@ mod tests {
         // a connection error that would normally contain the full URL.
         let vendor = BoceVendor {
             client: OnceLock::new(),
-            api_key: Some("SECRET_KEY_12345".to_string()),
+            api_key: Arc::new(|| Some("SECRET_KEY_12345".to_string())),
             base_url: "http://127.0.0.1:1".to_string(),
         };
 

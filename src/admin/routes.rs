@@ -7,7 +7,7 @@ use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
 
 use super::handlers::{self, AppState};
-use super::{pages, plugins, stats};
+use super::{pages, plugin_api, plugins, stats};
 
 pub fn create_admin_router(state: AppState) -> Router {
     // Create session store
@@ -115,28 +115,29 @@ pub fn create_admin_router(state: AppState) -> Router {
             "/admin/api/plugins/cloudflare/add",
             post(plugins::cloudflare_add),
         )
+        // Plugin management
+        .route("/admin/plugins", get(pages::plugins))
+        .route("/admin/api/plugins", get(plugin_api::list_plugins))
+        .route(
+            "/admin/api/plugins/:plugin/enabled",
+            put(plugin_api::set_plugin_enabled),
+        )
+        .route(
+            "/admin/api/plugins/:plugin/settings",
+            get(plugin_api::get_plugin_settings).put(plugin_api::save_plugin_settings),
+        )
+        .route(
+            "/admin/api/plugins/:plugin/settings/:key",
+            delete(plugin_api::clear_plugin_setting),
+        )
+        .route(
+            "/admin/api/plugins/cloudflare/verify",
+            post(plugin_api::verify_cloudflare),
+        )
         // Visit statistics
         .route("/admin/stats", get(pages::stats))
         .route("/admin/api/stats/entries", get(stats::get_stats_by_entry))
         .route("/admin/api/stats/urls", get(stats::get_stats_by_url))
-        // Plugin management (new)
-        .route("/admin/api/plugins", get(plugins::list_plugins))
-        .route(
-            "/admin/api/plugins/:plugin/enabled",
-            put(plugins::set_plugin_enabled),
-        )
-        .route(
-            "/admin/api/plugins/:plugin/settings",
-            get(plugins::get_plugin_settings).put(plugins::save_plugin_settings),
-        )
-        .route(
-            "/admin/api/plugins/:plugin/settings/:key",
-            delete(plugins::delete_plugin_setting),
-        )
-        .route(
-            "/admin/api/plugins/cloudflare/verify",
-            post(plugins::verify_cloudflare),
-        )
         .with_state(state)
         .layer(session_layer)
         .layer(TraceLayer::new_for_http())

@@ -265,26 +265,13 @@ impl Storage {
     // Plugin settings
     // ============================================================================
 
-    /// Get a plugin setting value
-    pub fn get_plugin_setting(&self, plugin: &str, key: &str) -> StorageResult<Option<String>> {
-        let value: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM plugin_settings WHERE plugin = ?1 AND key = ?2",
-                (plugin, key),
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(value)
-    }
-
-    /// Get all settings for a plugin
-    pub fn get_plugin_settings(&self, plugin: &str) -> StorageResult<HashMap<String, String>> {
+    /// Every saved plugin setting, by key (the keys of the two plugins do not overlap)
+    pub fn list_all_plugin_settings(&self) -> StorageResult<HashMap<String, String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT key, value FROM plugin_settings WHERE plugin = ?1")?;
+            .prepare("SELECT key, value FROM plugin_settings")?;
         let rows = stmt
-            .query_map([plugin], |row| {
+            .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<SqlResult<Vec<_>>>()?;
@@ -341,21 +328,5 @@ impl Storage {
             (plugin, enabled_int),
         )?;
         Ok(())
-    }
-
-    /// Get all plugins and their states
-    pub fn list_plugin_states(&self) -> StorageResult<HashMap<String, bool>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT plugin, enabled FROM plugin_state")?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? != 0,
-                ))
-            })?
-            .collect::<SqlResult<Vec<_>>>()?;
-        Ok(rows.into_iter().collect())
     }
 }

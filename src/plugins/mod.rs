@@ -1,5 +1,6 @@
 pub mod cloudflare;
 pub mod monitor;
+pub mod settings;
 
 #[allow(unused_imports)]
 pub use cloudflare::{
@@ -8,7 +9,8 @@ pub use cloudflare::{
 };
 #[allow(unused_imports)]
 pub use cloudflare::{ENV_ACCOUNT_ID, ENV_API_TOKEN, ENV_CERT_DIR, ENV_SOURCE_IP};
-pub use monitor::{DomainColor, MonitorPlugin};
+pub use monitor::{DomainColor, MonitorPlugin, ENV_BOCE_API_KEY};
+pub use settings::{PluginSettings, Source};
 
 /// Plugin host that manages compiled-in plugins
 /// Provides narrow interfaces for plugins to report to core
@@ -17,31 +19,50 @@ pub use monitor::{DomainColor, MonitorPlugin};
 pub struct PluginHost {
     monitor: MonitorPlugin,
     cloudflare: CloudflarePlugin,
+    settings: PluginSettings,
 }
 
 #[allow(dead_code)]
 impl PluginHost {
     pub fn new() -> Self {
+        Self::with_settings(PluginSettings::new())
+    }
+
+    /// The real plugins, both reading their configuration through `settings`
+    pub fn with_settings(settings: PluginSettings) -> Self {
         Self {
-            monitor: MonitorPlugin::new(),
-            cloudflare: CloudflarePlugin::new(),
+            monitor: MonitorPlugin::with_settings(settings.clone()),
+            cloudflare: CloudflarePlugin::with_settings(settings.clone()),
+            settings,
         }
     }
 
     /// Build a host with specific plugins (tests use a mock monitor vendor and a mock HTTP client)
     pub fn with_plugins(monitor: MonitorPlugin, cloudflare: CloudflarePlugin) -> Self {
+        Self::with_parts(monitor, cloudflare, PluginSettings::new())
+    }
+
+    /// Build a host from ready plugins and the settings handle that the admin writes to
+    pub fn with_parts(
+        monitor: MonitorPlugin,
+        cloudflare: CloudflarePlugin,
+        settings: PluginSettings,
+    ) -> Self {
         Self {
             monitor,
             cloudflare,
+            settings,
         }
     }
 
     /// Build a host with a specific Cloudflare plugin (e.g. one using a mock HTTP client in tests)
     pub fn with_cloudflare(cloudflare: CloudflarePlugin) -> Self {
-        Self {
-            monitor: MonitorPlugin::new(),
-            cloudflare,
-        }
+        Self::with_parts(MonitorPlugin::new(), cloudflare, PluginSettings::new())
+    }
+
+    /// Configuration of the plugins: admin settings, then environment variables
+    pub fn settings(&self) -> &PluginSettings {
+        &self.settings
     }
 
     /// Get monitor plugin reference

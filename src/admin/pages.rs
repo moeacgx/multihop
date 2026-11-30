@@ -20,6 +20,7 @@ use crate::admin::stats::build_stats;
 use crate::admin::stats_templates;
 use crate::admin::templates::{self, esc, OverviewData};
 use crate::admin::AdminError;
+use crate::admin::{plugin_templates, plugin_view};
 use crate::core::Core;
 use crate::stats::DayRanges;
 use crate::storage::{DomainPool, StorageError};
@@ -162,7 +163,7 @@ pub async fn dashboard(State(state): State<AppState>, session: Session) -> Respo
             category_count: storage.list_categories()?.len(),
             switches: &switches,
             checks: &checks,
-            cloudflare_ready: cloudflare_overview(storage)?.config.ready,
+            cloudflare_ready: cloudflare_overview(core)?.config.ready,
             visits_today: visits.total.today,
             visits_yesterday: visits.total.yesterday,
         };
@@ -294,22 +295,47 @@ pub async fn switches(State(state): State<AppState>, session: Session) -> Respon
     .await
 }
 
+/// The settings card of a plugin page (status, one box per setting, save, test)
+fn settings_html(core: &Core, plugin: &str) -> String {
+    plugin_view::plugin_card(core, plugin)
+        .map(|card| {
+            let fields = plugin_view::build_fields(core.plugin_host().settings(), plugin);
+            plugin_templates::settings_card(&card, &fields)
+        })
+        .unwrap_or_default()
+}
+
+pub async fn plugins(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "plugins", "插件管理", |core| {
+        Ok(plugin_templates::plugins_body(&plugin_view::all_cards(
+            core,
+        )))
+    })
+    .await
+}
+
 pub async fn monitor(State(state): State<AppState>, session: Session) -> Response {
     let job: MonitorJob = state
         .monitor_job
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
-    let key_configured = std::env::var("BOCE_API_KEY")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
     render_page(&state, &session, "monitor", "拨测监测", move |core| {
         let storage = core.storage();
-        Ok(templates::monitor_body(
-            key_configured,
-            &job,
-            &build_domain_views(storage, None)?,
-            &storage.recent_monitor_checks(100)?,
+        let key_configured = core
+            .plugin_host()
+            .settings()
+            .lookup(crate::runtime::ENV_BOCE_API_KEY)
+            .is_some();
+        Ok(format!(
+            "{}{}",
+            settings_html(core, "monitor"),
+            templates::monitor_body(
+                key_configured,
+                &job,
+                &build_domain_views(storage, None)?,
+                &storage.recent_monitor_checks(100)?,
+            )
         ))
     })
     .await
@@ -317,10 +343,11 @@ pub async fn monitor(State(state): State<AppState>, session: Session) -> Respons
 
 pub async fn cloudflare(State(state): State<AppState>, session: Session) -> Response {
     render_page(&state, &session, "cloudflare", "Cloudflare 插件", |core| {
-        let overview = cloudflare_overview(core.storage())?;
-        Ok(templates::cloudflare_body(
-            &overview.config,
-            &overview.domains,
+        let overview = cloudflare_overview(core)?;
+        Ok(format!(
+            "{}{}",
+            settings_html(core, "cloudflare"),
+            templates::cloudflare_body(&overview.config, &overview.domains)
         ))
     })
     .await

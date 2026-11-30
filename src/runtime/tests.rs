@@ -321,3 +321,222 @@ async fn core_with_real_plugins_builds_inside_the_runtime() {
         .unwrap()
         .is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Plugin settings: admin setting > environment variable > missing; stopped plugins skip
+// ---------------------------------------------------------------------------
+
+fn core_with_env(env: Vec<(String, String)>, storage: Storage, mock: &MockClient) -> Mutex<Core> {
+    let map: HashMap<String, String> = env.into_iter().collect();
+    let settings = PluginSettings::with_env(move |name| map.get(name).cloned());
+    let host = PluginHost::with_parts(
+        MonitorPlugin::with_vendor(Box::new(MockVendor::new())),
+        CloudflarePlugin::with_client_and_settings(Box::new(mock.clone()), settings.clone()),
+        settings,
+    );
+    Mutex::new(Core::with_storage(storage, host))
+}
+
+fn save_cloudflare_settings(core: &Mutex<Core>, token: &str, certs: &std::path::Path) {
+    let mut guard = lock(core);
+    let certs = certs.to_string_lossy().to_string();
+    for (key, value) in [
+        ("CLOUDFLARE_API_TOKEN", token),
+        ("CLOUDFLARE_ACCOUNT_ID", "acc"),
+        ("MULTIHOP_SOURCE_IP", "203.0.113.7"),
+        ("MULTIHOP_CERT_DIR", certs.as_str()),
+    ] {
+        guard
+            .set_plugin_setting("cloudflare", key, Some(value))
+            .unwrap();
+    }
+}
+
+fn last_token(mock: &MockClient) -> String {
+    mock.state().tokens.last().cloned().unwrap_or_default()
+}
+
+#[test]
+fn cloudflare_round_skips_without_configuration_and_uses_new_values_next_round() {
+    let mut storage = Storage::in_memory().unwrap();
+    storage
+        .add_domain(record("new.com", DomainPool::Transit, false))
+        .unwrap();
+    let mock = MockClient::new();
+    mock.add_zone("new.com", "active");
+    let core = core_with_env(Vec::new(), storage, &mock);
+
+    // nothing set anywhere: the round is skipped, nothing reaches Cloudflare
+    assert_eq!(cloudflare_round(&core), None);
+    assert_eq!(mock.count("get_zone"), 0);
+    let run = lock(&core)
+        .plugin_host()
+        .settings()
+        .last_run("cloudflare")
+        .unwrap();
+    assert!(run.skipped && run.summary.contains("配置不完整"));
+
+    // saved in the admin: the very next round runs, no restart, no rebuild
+    save_cloudflare_settings(&core, "admin-token", &cert_dir("cf-settings-new"));
+    let summary = cloudflare_round(&core).expect("配置完整后这一轮要运行");
+    assert_eq!(summary.pooled, 1);
+    assert_eq!(last_token(&mock), "admin-token");
+    assert!(lock(&core).storage().get_domain("new.com").unwrap().pooled);
+    let run = lock(&core)
+        .plugin_host()
+        .settings()
+        .last_run("cloudflare")
+        .unwrap();
+    assert!(!run.skipped && run.ok);
+}
+
+#[test]
+fn stopped_plugin_skips_every_round_until_it_is_started_again() {
+    let mut storage = Storage::in_memory().unwrap();
+    storage
+        .add_domain(record("new.com", DomainPool::Transit, false))
+        .unwrap();
+    let mock = MockClient::new();
+    mock.add_zone("new.com", "active");
+    let core = core_with_env(Vec::new(), storage, &mock);
+    save_cloudflare_settings(&core, "tok", &cert_dir("cf-stopped"));
+
+    lock(&core)
+        .storage_mut()
+        .set_plugin_enabled("cloudflare", false)
+        .unwrap();
+    assert_eq!(cloudflare_round(&core), None);
+    assert_eq!(mock.count("get_zone"), 0, "停用后不能碰 Cloudflare");
+    let run = lock(&core)
+        .plugin_host()
+        .settings()
+        .last_run("cloudflare")
+        .unwrap();
+    assert!(run.skipped && run.summary.contains("停用"));
+    assert!(!lock(&core).storage().get_domain("new.com").unwrap().pooled);
+
+    lock(&core)
+        .storage_mut()
+        .set_plugin_enabled("cloudflare", true)
+        .unwrap();
+    assert!(cloudflare_round(&core).is_some());
+    assert!(lock(&core).storage().get_domain("new.com").unwrap().pooled);
+}
+
+#[test]
+fn clearing_an_admin_setting_falls_back_to_the_environment_variable() {
+    let certs = cert_dir("cf-fallback");
+    let env = vec![
+        ("CLOUDFLARE_API_TOKEN".to_string(), "env-token".to_string()),
+        ("CLOUDFLARE_ACCOUNT_ID".to_string(), "acc".to_string()),
+        ("MULTIHOP_SOURCE_IP".to_string(), "203.0.113.7".to_string()),
+        (
+            "MULTIHOP_CERT_DIR".to_string(),
+            certs.to_string_lossy().to_string(),
+        ),
+    ];
+    let mut storage = Storage::in_memory().unwrap();
+    storage
+        .add_domain(record("a.com", DomainPool::Transit, false))
+        .unwrap();
+    let mock = MockClient::new();
+    mock.add_zone("a.com", "active");
+    mock.add_zone("b.com", "active");
+    let core = core_with_env(env, storage, &mock);
+
+    // environment only: it is used
+    {
+        let guard = lock(&core);
+        let (value, source) = guard
+            .plugin_host()
+            .settings()
+            .resolve("CLOUDFLARE_API_TOKEN");
+        assert_eq!(value.as_deref(), Some("env-token"));
+        assert_eq!(source, crate::plugins::Source::Env);
+    }
+
+    // the admin setting wins over the environment
+    lock(&core)
+        .set_plugin_setting("cloudflare", "CLOUDFLARE_API_TOKEN", Some("admin-token"))
+        .unwrap();
+    assert!(cloudflare_round(&core).is_some());
+    assert_eq!(last_token(&mock), "admin-token");
+
+    // cleared: the environment variable is read again, on the next round
+    {
+        let mut guard = lock(&core);
+        guard
+            .set_plugin_setting("cloudflare", "CLOUDFLARE_API_TOKEN", None)
+            .unwrap();
+        guard
+            .storage_mut()
+            .add_domain(record("b.com", DomainPool::Exit, false))
+            .unwrap();
+    }
+    assert!(cloudflare_round(&core).is_some());
+    assert_eq!(last_token(&mock), "env-token");
+    // and the cleared row is really gone from the database
+    assert!(!lock(&core)
+        .storage()
+        .list_all_plugin_settings()
+        .unwrap()
+        .contains_key("CLOUDFLARE_API_TOKEN"));
+}
+
+#[test]
+fn saved_settings_survive_a_restart_and_are_read_by_the_new_core() {
+    let path = std::env::temp_dir().join(format!(
+        "multihop-runtime-{}-settings-restart.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let core = core_with_env(
+            Vec::new(),
+            Storage::open(&path).unwrap(),
+            &MockClient::new(),
+        );
+        lock(&core)
+            .set_plugin_setting("monitor", "BOCE_API_KEY", Some("boce-secret-9876"))
+            .unwrap();
+    }
+    let core = core_with_env(
+        Vec::new(),
+        Storage::open(&path).unwrap(),
+        &MockClient::new(),
+    );
+    let (value, source) = lock(&core).plugin_host().settings().resolve("BOCE_API_KEY");
+    assert_eq!(value.as_deref(), Some("boce-secret-9876"));
+    assert_eq!(source, crate::plugins::Source::Admin);
+    drop(core);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
+#[test]
+fn monitor_round_needs_the_key_and_uses_it_as_soon_as_it_is_saved() {
+    let core = core_with_env(
+        Vec::new(),
+        Storage::in_memory().unwrap(),
+        &MockClient::new(),
+    );
+    assert_eq!(monitor_round(&core), None);
+    let run = lock(&core)
+        .plugin_host()
+        .settings()
+        .last_run("monitor")
+        .unwrap();
+    assert!(run.skipped);
+
+    lock(&core)
+        .set_plugin_setting("monitor", "BOCE_API_KEY", Some("k-1234"))
+        .unwrap();
+    assert_eq!(monitor_round(&core), Some(MonitorSummary::default()));
+
+    lock(&core)
+        .storage_mut()
+        .set_plugin_enabled("monitor", false)
+        .unwrap();
+    assert_eq!(monitor_round(&core), None);
+}

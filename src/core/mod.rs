@@ -27,11 +27,47 @@ impl Core {
     }
 
     pub fn with_storage(storage: Storage, plugin_host: PluginHost) -> Self {
-        Self {
+        let core = Self {
             storage,
             jump_engine: JumpEngine::new(),
             plugin_host,
+        };
+        core.reload_plugin_settings();
+        core
+    }
+
+    /// Load the plugin settings saved in the admin into the copy the plugins read from. The
+    /// plugins never lock the core to read their configuration (the core is locked while they
+    /// run), so every change goes through here or through `set_plugin_setting`.
+    pub fn reload_plugin_settings(&self) {
+        match self.storage.list_all_plugin_settings() {
+            Ok(all) => self.plugin_host.settings().replace_all(all),
+            Err(e) => tracing::warn!("读不到后台保存的插件设置，改用环境变量：{}", e),
         }
+    }
+
+    /// Whether the admin has this plugin switched on (a plugin that was never switched is on)
+    pub fn plugin_enabled(&self, plugin: &str) -> bool {
+        self.storage.get_plugin_enabled(plugin).unwrap_or(true)
+    }
+
+    /// Save (or, with `None` or an empty value, clear) one admin setting. The row is written
+    /// first; the plugins see the new value on their next read, no restart needed. Clearing
+    /// makes the plugin fall back to the environment variable.
+    pub fn set_plugin_setting(
+        &mut self,
+        plugin: &str,
+        key: &str,
+        value: Option<&str>,
+    ) -> StorageResult<()> {
+        match value.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => self
+                .storage
+                .set_plugin_setting(plugin, key, v.to_string())?,
+            None => self.storage.delete_plugin_setting(plugin, key)?,
+        }
+        self.plugin_host.settings().apply(key, value);
+        Ok(())
     }
 
     /// Get plugin host reference
