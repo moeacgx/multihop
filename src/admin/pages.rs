@@ -307,6 +307,13 @@ pub async fn cloudflare(State(state): State<AppState>, session: Session) -> Resp
     .await
 }
 
+pub async fn stats(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "stats", "浏览统计", |_core| {
+        Ok(templates::stats_body())
+    })
+    .await
+}
+
 // ============================================================================
 // Static files (no CDN: the page script and style are part of the binary)
 // ============================================================================

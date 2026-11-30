@@ -115,6 +115,13 @@ pub fn create_admin_router(state: AppState) -> Router {
             "/admin/api/plugins/cloudflare/add",
             post(plugins::cloudflare_add),
         )
+        // Stats
+        .route("/admin/stats", get(pages::stats))
+        .route(
+            "/admin/api/stats/entries",
+            get(handlers::get_stats_by_entry),
+        )
+        .route("/admin/api/stats/urls", get(handlers::get_stats_by_url))
         .with_state(state)
         .layer(session_layer)
         .layer(TraceLayer::new_for_http())

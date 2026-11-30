@@ -40,6 +40,51 @@ use visits::{Hop, VisitStore};
 /// Path prefix of the hops of a planned visit
 const HOP_PREFIX: &str = "_hop";
 
+/// Get today's date string in YYYY-MM-DD format, adjusted by timezone offset hours.
+/// UTC+8 means 8 hours ahead of UTC, so we add 8 hours to the current UTC time.
+pub fn today_in_tz(tz_offset_hours: i32) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let adjusted_seconds = now + (tz_offset_hours as i64) * 3600;
+    let days_since_epoch = adjusted_seconds / 86400;
+    // Days since Unix epoch (1970-01-01) to YYYY-MM-DD
+    // This is a simplified version; for correctness we'd use a date library
+    // but for this use case, the formula works:
+    let mut year = 1970;
+    let mut days_left = days_since_epoch;
+    loop {
+        let days_in_year = if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+            366
+        } else {
+            365
+        };
+        if days_left < days_in_year {
+            break;
+        }
+        days_left -= days_in_year;
+        year += 1;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let month_days = if is_leap {
+        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    } else {
+        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    };
+    let mut month = 1;
+    let mut day = days_left + 1;
+    for &days_in_month in &month_days {
+        if day <= days_in_month as i64 {
+            break;
+        }
+        day -= days_in_month as i64;
+        month += 1;
+    }
+    format!("{:04}-{:02}-{:02}", year, month, day)
+}
+
 /// How hop URLs are written: the scheme and port the visitor reaches this server on
 #[derive(Debug, Clone)]
 pub struct PublicConfig {
@@ -239,15 +284,30 @@ async fn public_handler(
         [HOP_PREFIX, token, index] => hop_visit(&state.visits, &host, token, index),
         [code] => {
             let mut rng = StdRng::from_entropy();
-            let storage = state.storage.lock().await;
-            entry_visit(
-                &storage,
-                &state.visits,
-                &state.config,
-                &host,
-                code,
-                &mut rng,
-            )
+            let (reply, visit_info) = {
+                let storage = state.storage.lock().await;
+                entry_visit(
+                    &storage,
+                    &state.visits,
+                    &state.config,
+                    &host,
+                    code,
+                    &mut rng,
+                )
+            };
+            // Record the visit after releasing the lock to avoid blocking the response
+            if let Some((url_id, entry_domain)) = visit_info {
+                let tz_offset = std::env::var("MULTIHOP_TZ_OFFSET_HOURS")
+                    .ok()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(8);
+                let day = today_in_tz(tz_offset);
+                let mut storage = state.storage.lock().await;
+                if let Err(e) = storage.record_visit(url_id, &entry_domain, &day) {
+                    tracing::error!("记录访问统计失败：{}", e);
+                }
+            }
+            reply
         }
         _ => not_found_for(&state, &host).await,
     };
@@ -294,6 +354,7 @@ fn is_pooled_entry_host(storage: &Storage, host: &str) -> bool {
 }
 
 /// First step of a visit: `前缀.入口域名/短码`
+/// Returns (Reply, Option<(url_id, entry_domain)>) for visit tracking on successful redirect
 fn entry_visit<R: Rng>(
     storage: &Storage,
     visits: &VisitStore,
@@ -301,25 +362,31 @@ fn entry_visit<R: Rng>(
     host: &str,
     code: &str,
     rng: &mut R,
-) -> Reply {
+) -> (Reply, Option<(i64, String)>) {
     if !is_pooled_entry_host(storage, host) {
-        return host_not_in_pool();
+        return (host_not_in_pool(), None);
     }
     let url = match storage.get_url_by_entry_and_code(host, code) {
         Ok(url) => url,
         Err(_) => {
-            return Reply::error(
-                StatusCode::NOT_FOUND,
-                "链接不存在",
-                "这条短链不存在或已经被删除，请检查地址是否正确。",
+            return (
+                Reply::error(
+                    StatusCode::NOT_FOUND,
+                    "链接不存在",
+                    "这条短链不存在或已经被删除，请检查地址是否正确。",
+                ),
+                None,
             )
         }
     };
     if !is_web_url(&url.link) {
-        return Reply::error(
-            StatusCode::BAD_GATEWAY,
-            "目标链接无效",
-            "这条短链的目标不是有效的网页地址，请联系管理员。",
+        return (
+            Reply::error(
+                StatusCode::BAD_GATEWAY,
+                "目标链接无效",
+                "这条短链的目标不是有效的网页地址，请联系管理员。",
+            ),
+            None,
         );
     }
     let switches = match storage.get_switches() {
@@ -330,7 +397,7 @@ fn entry_visit<R: Rng>(
         },
         Err(e) => {
             tracing::error!("读取全局开关失败：{}", e);
-            return internal_error();
+            return (internal_error(), None);
         }
     };
 
@@ -338,7 +405,7 @@ fn entry_visit<R: Rng>(
         Ok(results) => results,
         Err(e) => {
             tracing::error!("跳转引擎执行失败：{}", e);
-            return internal_error();
+            return (internal_error(), None);
         }
     };
 
@@ -350,9 +417,19 @@ fn entry_visit<R: Rng>(
         })
         .collect();
 
+    // Extract entry domain from host (format: prefix.entry_domain)
+    let entry_domain = match host.split_once('.') {
+        Some((_, domain)) => domain.to_string(),
+        None => {
+            tracing::error!("无法从 host {} 提取入口域名", host);
+            return (internal_error(), None);
+        }
+    };
+
     // every layer skipped: straight to the target
     if hostnames.is_empty() {
-        return Reply::Redirect(url.link);
+        let visit_info = url.id.map(|id| (id, entry_domain));
+        return (Reply::Redirect(url.link), visit_info);
     }
 
     let token = VisitStore::new_token(rng);
@@ -365,7 +442,7 @@ fn entry_visit<R: Rng>(
             actions.len(),
             hostnames.len()
         );
-        return internal_error();
+        return (internal_error(), None);
     }
 
     let first_url = config.hop_url(hostnames[0], &token, 0);
@@ -378,13 +455,17 @@ fn entry_visit<R: Rng>(
         })
         .collect();
     if !visits.insert(token, hops) {
-        return Reply::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "访问人数过多",
-            "现在的访问量太大，请稍后再试。",
+        return (
+            Reply::error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "访问人数过多",
+                "现在的访问量太大，请稍后再试。",
+            ),
+            None,
         );
     }
-    Reply::Redirect(first_url)
+    let visit_info = url.id.map(|id| (id, entry_domain));
+    (Reply::Redirect(first_url), visit_info)
 }
 
 fn internal_error() -> Reply {

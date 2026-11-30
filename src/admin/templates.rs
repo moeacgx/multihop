@@ -30,7 +30,7 @@ pub fn esc(input: &str) -> String {
     out
 }
 
-const MENU: [(&str, &str, &str, &str); 7] = [
+const MENU: [(&str, &str, &str, &str); 8] = [
     ("dashboard", "/admin/dashboard", "概览", "layout-dashboard"),
     ("domains", "/admin/domains", "域名池", "world"),
     ("urls", "/admin/urls", "短链", "link"),
@@ -43,6 +43,7 @@ const MENU: [(&str, &str, &str, &str); 7] = [
         "Cloudflare",
         "brand-cloudflare",
     ),
+    ("stats", "/admin/stats", "浏览统计", "chart-line"),
 ];
 
 /// The page frame: white sidebar + content
@@ -1014,4 +1015,174 @@ pub fn cloudflare_body(config: &CloudflareConfigView, domains: &[CloudflareDomai
         html.push_str("</tbody></table></div></div>");
     }
     html
+}
+
+pub fn stats_body() -> String {
+    r#"<div class="page-wrapper">
+<div class="container-xl">
+<div class="page-header">
+<div class="row align-items-center">
+<div class="col"><h2>浏览统计</h2></div>
+</div>
+</div>
+</div>
+<div class="page-body">
+<div class="container-xl">
+
+<div class="row row-deck row-cards">
+<div class="col-sm-6 col-lg-4">
+<div class="card">
+<div class="card-body">
+<div class="text-truncate">
+<h3 class="card-title">今日浏览</h3>
+<div class="h1 mt-3" id="today-count">加载中…</div>
+</div>
+</div>
+</div>
+</div>
+<div class="col-sm-6 col-lg-4">
+<div class="card">
+<div class="card-body">
+<div class="text-truncate">
+<h3 class="card-title">昨日浏览</h3>
+<div class="h1 mt-3" id="yesterday-count">加载中…</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+
+<div class="row row-deck row-cards mt-3">
+<div class="col-12">
+<div class="card">
+<div class="card-header">
+<h3 class="card-title">按入口域名统计</h3>
+</div>
+<div class="card-body">
+<div class="table-responsive">
+<table class="table table-sm">
+<thead>
+<tr>
+<th>入口域名</th>
+<th class="text-center">今日</th>
+<th class="text-center">昨天</th>
+<th class="text-center">近 7 天</th>
+<th class="text-center">近 30 天</th>
+</tr>
+</thead>
+<tbody id="entry-stats-tbody">
+<tr><td colspan="5" class="text-center text-muted">加载中…</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</div>
+
+<div class="row row-deck row-cards mt-3">
+<div class="col-12">
+<div class="card">
+<div class="card-header">
+<h3 class="card-title">按短链统计</h3>
+<div class="form-text">排序：近 30 天浏览数倒序</div>
+</div>
+<div class="card-body">
+<div class="table-responsive">
+<table class="table table-sm">
+<thead>
+<tr>
+<th>短链名称</th>
+<th>入口域名</th>
+<th class="text-center">今日</th>
+<th class="text-center">昨天</th>
+<th class="text-center">近 7 天</th>
+<th class="text-center">近 30 天</th>
+</tr>
+</thead>
+<tbody id="url-stats-tbody">
+<tr><td colspan="6" class="text-center text-muted">加载中…</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</div>
+
+<div class="row mt-3">
+<div class="col-12">
+<p class="text-muted small">注：「近 7 天」和「近 30 天」包含今天。计数口径为有效入口访问。</p>
+</div>
+</div>
+
+</div>
+</div>
+</div>
+
+<script>
+(async () => {
+  try {
+    const entryRes = await fetch('/admin/api/stats/entries');
+    const entryStats = await entryRes.json();
+    if (Array.isArray(entryStats) && entryStats.length > 0) {
+      const today = entryStats[0].today;
+      const yesterday = entryStats[0].yesterday;
+      document.getElementById('today-count').textContent = today;
+      document.getElementById('yesterday-count').textContent = yesterday;
+
+      const tbody = document.getElementById('entry-stats-tbody');
+      tbody.innerHTML = '';
+      for (const row of entryStats) {
+        tbody.appendChild(Object.assign(document.createElement('tr'), {
+          innerHTML: `
+            <td>${esc(row.entry_domain)}</td>
+            <td class="text-center">${row.today}</td>
+            <td class="text-center">${row.yesterday}</td>
+            <td class="text-center">${row.last_7_days}</td>
+            <td class="text-center">${row.last_30_days}</td>
+          `
+        }));
+      }
+    }
+  } catch (err) {
+    console.error('加载入口统计失败:', err);
+  }
+
+  try {
+    const urlRes = await fetch('/admin/api/stats/urls');
+    const urlStats = await urlRes.json();
+    if (Array.isArray(urlStats)) {
+      const tbody = document.getElementById('url-stats-tbody');
+      tbody.innerHTML = '';
+      if (urlStats.length === 0) {
+        tbody.appendChild(Object.assign(document.createElement('tr'), {
+          innerHTML: '<td colspan="6" class="text-center text-muted">暂无数据</td>'
+        }));
+      } else {
+        for (const row of urlStats) {
+          tbody.appendChild(Object.assign(document.createElement('tr'), {
+            innerHTML: `
+              <td>${esc(row.url_name)}</td>
+              <td>${esc(row.entry_domain)}</td>
+              <td class="text-center">${row.today}</td>
+              <td class="text-center">${row.yesterday}</td>
+              <td class="text-center">${row.last_7_days}</td>
+              <td class="text-center">${row.last_30_days}</td>
+            `
+          }));
+        }
+      }
+    }
+  } catch (err) {
+    console.error('加载短链统计失败:', err);
+  }
+})();
+
+function esc(s) {
+  const div = document.createElement('div');
+  div.textContent = s;
+  return div.innerHTML;
+}
+</script>
+"#
+    .to_string()
 }

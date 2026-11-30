@@ -111,6 +111,20 @@ pub fn initialize_schema(conn: &Connection) -> SqlResult<()> {
         [],
     )?;
 
+    // Visit statistics table: daily rollup by URL and entry domain
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS visit_daily (
+            url_id INTEGER NOT NULL,
+            entry_domain TEXT NOT NULL,
+            day TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (url_id, entry_domain, day),
+            FOREIGN KEY (url_id) REFERENCES urls(id) ON DELETE CASCADE,
+            FOREIGN KEY (entry_domain) REFERENCES root_domains(root_domain) ON DELETE CASCADE
+        )",
+        [],
+    )?;
+
     migrate_cloudflare_metadata(conn)?;
     super::admin_ext::init_tables(conn)?;
 
