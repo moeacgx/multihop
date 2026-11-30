@@ -1092,70 +1092,103 @@ textarea.form-control {
 
 /* ========== 弹窗 / 提示 ========== */
 
-.modal {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(30, 36, 50, 0.45);
-  backdrop-filter: blur(2px);
-}
-.modal.show {
-  display: flex;
-}
-.modal-card {
-  width: 100%;
-  max-width: 480px;
-  max-height: calc(100vh - 32px);
-  overflow-y: auto;
-  border-radius: 16px;
-  background: #fff;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.2);
-  animation: mh-pop 0.16s ease-out;
-}
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 20px 24px 0;
-}
-.modal-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-}
-.modal-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
+/* 弹窗用 Tabler 自带的 modal / modal-blur / modal-dialog；这里只补图标徽章、主体内容和手机上的按钮排布。
+   提示条（toast）还在下面。 */
+.mh-dialog .modal-content {
   border: 0;
-  border-radius: 8px;
-  color: var(--mh-text-3);
-  background: transparent;
-  cursor: pointer;
+  border-radius: var(--mh-radius-card);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
 }
-.modal-close:hover {
-  background: #f1f2f4;
+.mh-dialog .modal-header,
+.mh-dialog .modal-footer {
+  border-color: var(--mh-line);
 }
-.modal-body {
-  padding: 16px 24px 4px;
-  color: var(--mh-text-2);
-  white-space: pre-line;
+.mh-dialog .modal-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
-.modal-body.form-body {
-  white-space: normal;
+.mh-dialog .btn-close {
+  flex: none;
+  margin: 0;
 }
-.modal-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 20px 24px 24px;
+.dialog-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+}
+.dialog-badge .icon {
+  width: 20px;
+  height: 20px;
+}
+.dialog-badge-primary {
+  color: var(--mh-primary);
+  background: var(--mh-primary-tint);
+}
+.dialog-badge-danger {
+  color: #d9433e;
+  background: var(--mh-danger-tint);
+}
+.mh-dialog .modal-body {
+  color: var(--mh-text-2);
+  overflow-wrap: anywhere;
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+}
+.dialog-message {
+  margin: 0;
+  white-space: pre-line;
+}
+.dialog-subject {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--mh-radius-ctl);
+  background: #f6f7f9;
+  color: var(--mh-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.dialog-subject-label {
+  display: block;
+  margin-bottom: 1px;
+  color: var(--mh-text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.dialog-items {
+  margin: 12px 0 0;
+  padding: 8px 12px 8px 30px;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--mh-line);
+  border-radius: var(--mh-radius-ctl);
+  color: var(--mh-text);
+  font-size: 14px;
+}
+.dialog-items-more {
+  list-style: none;
+  margin-left: -18px;
+  color: var(--mh-text-3);
+}
+.dialog-message:not([hidden]) ~ .dialog-field {
+  margin-top: 14px;
+}
+.mh-dialog .btn-danger {
+  --tblr-btn-bg: #d9433e;
+  --tblr-btn-border-color: #d9433e;
+  --tblr-btn-hover-bg: #c0352f;
+  --tblr-btn-hover-border-color: #c0352f;
+  --tblr-btn-color: #fff;
+  --tblr-btn-hover-color: #fff;
 }
 @keyframes mh-pop {
   from {
@@ -1385,8 +1418,19 @@ textarea.form-control {
   .login-form {
     padding: 22px 20px 28px;
   }
-  .modal-card {
-    max-width: none;
+  .mh-dialog .modal-dialog {
+    margin: 12px;
+  }
+  .mh-dialog .form-control {
+    font-size: 16px; /* 小于 16px 时 iOS 会在聚焦输入框时自动放大页面 */
+  }
+  .mh-dialog .modal-footer {
+    flex-wrap: nowrap;
+  }
+  .mh-dialog .modal-footer .btn {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
   }
   .result-list {
     padding: 0 16px 16px;

@@ -29,7 +29,8 @@
     var el = document.createElement('div');
     el.className = 'toast ' + (kind || 'ok');
     var iconHtml = kind === 'err' ? '<svg class="icon"><use href="#icon-alert-circle"/></svg>' : kind === 'info' ? '<svg class="icon"><use href="#icon-info-circle"/></svg>' : '<svg class="icon"><use href="#icon-circle-check"/></svg>';
-    el.innerHTML = iconHtml + '<div class="toast-content">' + message + '</div>';
+    el.innerHTML = iconHtml + '<div class="toast-content"></div>';
+    $('.toast-content', el).textContent = message;
     box.appendChild(el);
     setTimeout(function () { el.remove(); }, kind === 'err' ? 8000 : 4000);
   }
@@ -83,6 +84,164 @@
   }
 
   function fail(err) { toast(err && err.message ? err.message : '操作失败', 'err'); }
+
+  // ---------- 页内弹窗 ----------
+  // 用 Tabler 自带的模态框（bootstrap.Modal）代替浏览器的 prompt / confirm：
+  //   askInput(选项)   → Promise<string|null>，取消、Esc、点遮罩都返回 null
+  //   askConfirm(选项) → Promise<boolean>，只有点确认按钮才是 true
+  // 选项里的文字一律按纯文本写进页面，域名、名称里带 < > 也不会被当成 HTML。
+  var dialogSeq = 0;
+
+  // 这份 tabler.min.js 是 UMD 包，只导出全局 `tabler`（tabler.Modal），不会放出 window.bootstrap；
+  // 两个名字都认，哪个在就用哪个。都没有就返回 null。
+  function modalClass() {
+    if (window.bootstrap && window.bootstrap.Modal) { return window.bootstrap.Modal; }
+    if (window.tabler && window.tabler.Modal) { return window.tabler.Modal; }
+    return null;
+  }
+
+  function buildDialog(o) {
+    var id = 'mh-dialog-' + (++dialogSeq);
+    var tone = o.danger ? 'danger' : 'primary';
+    var root = document.createElement('div');
+    root.className = 'modal modal-blur fade mh-dialog';
+    root.tabIndex = -1;
+    root.setAttribute('role', o.input ? 'dialog' : 'alertdialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-labelledby', id + '-title');
+    root.innerHTML =
+      '<div class="modal-dialog modal-dialog-centered" role="document">' +
+      '<form class="modal-content" novalidate>' +
+      '<div class="modal-status bg-' + (o.danger ? 'danger' : 'primary') + '"></div>' +
+      '<div class="modal-header">' +
+      '<h5 class="modal-title" id="' + id + '-title"><span class="dialog-badge dialog-badge-' + tone + '"><svg class="icon"><use href=""/></svg></span><span data-role="title"></span></h5>' +
+      '<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>' +
+      '</div>' +
+      '<div class="modal-body">' +
+      '<div class="dialog-subject" data-role="subject" hidden></div>' +
+      '<p class="dialog-message" data-role="message" hidden></p>' +
+      '<ul class="dialog-items" data-role="items" hidden></ul>' +
+      '<div class="dialog-field" data-role="field" hidden>' +
+      '<label class="form-label" for="' + id + '-input" data-role="label"></label>' +
+      '<input type="text" class="form-control" id="' + id + '-input" autocomplete="off" spellcheck="false">' +
+      '<div class="form-feedback" data-role="feedback" role="alert"></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="modal-footer">' +
+      '<button type="button" class="btn btn-ghost" data-bs-dismiss="modal" data-role="cancel"></button>' +
+      '<button type="submit" class="btn btn-' + tone + '" data-role="ok"></button>' +
+      '</div>' +
+      '</form></div>';
+    var part = function (name) { return $('[data-role="' + name + '"]', root); };
+    var d = {
+      root: root,
+      form: $('form', root),
+      input: $('input', root),
+      feedback: part('feedback'),
+      cancel: part('cancel'),
+      ok: part('ok')
+    };
+    $('use', root).setAttribute('href', o.icon || (o.danger ? '#icon-alert-triangle' : '#icon-info-circle'));
+    part('title').textContent = o.title || '';
+    if (o.message) { part('message').textContent = o.message; part('message').hidden = false; }
+    if (o.subject) {
+      var subject = part('subject');
+      if (o.subjectLabel) {
+        var tag = document.createElement('small');
+        tag.className = 'dialog-subject-label';
+        tag.textContent = o.subjectLabel;
+        subject.appendChild(tag);
+      }
+      var value = document.createElement('span');
+      value.textContent = o.subject;
+      subject.appendChild(value);
+      subject.hidden = false;
+    }
+    if (o.items && o.items.length) {
+      var list = part('items');
+      var shown = o.items.slice(0, 8);
+      shown.forEach(function (name) {
+        var li = document.createElement('li');
+        li.textContent = name;
+        list.appendChild(li);
+      });
+      if (o.items.length > shown.length) {
+        var more = document.createElement('li');
+        more.className = 'dialog-items-more';
+        more.textContent = '…以及另外 ' + (o.items.length - shown.length) + ' 个';
+        list.appendChild(more);
+      }
+      list.hidden = false;
+    }
+    if (o.input) {
+      part('field').hidden = false;
+      part('label').textContent = o.label || '';
+      d.input.value = o.value || '';
+      if (o.placeholder) { d.input.placeholder = o.placeholder; }
+      if (o.maxLength) { d.input.maxLength = o.maxLength; }
+    }
+    d.cancel.textContent = o.cancelText || '取消';
+    d.ok.textContent = o.confirmText || (o.input ? '保存' : '确定');
+    return d;
+  }
+
+  function openDialog(o) {
+    var cancelled = o.input ? null : false;
+    return new Promise(function (resolve) {
+      var Modal = modalClass();
+      if (!Modal) {
+        // 组件没加载出来时宁可什么都不做，也不能当作用户点了确认
+        toast('页面组件没有加载完整，请刷新页面后重试', 'err');
+        resolve(cancelled);
+        return;
+      }
+      var d = buildDialog(o);
+      var result = cancelled;
+      document.body.appendChild(d.root);
+      var modal = new Modal(d.root);
+      d.form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (o.input) {
+          if (!o.allowEmpty && !d.input.value.trim()) {
+            d.input.classList.add('is-invalid');
+            d.feedback.textContent = '这一项不能为空';
+            d.input.focus();
+            return;
+          }
+          result = d.input.value;
+        } else {
+          result = true;
+        }
+        modal.hide();
+      });
+      d.input.addEventListener('input', function () {
+        d.input.classList.remove('is-invalid');
+        d.feedback.textContent = '';
+      });
+      d.root.addEventListener('shown.bs.modal', function () {
+        if (o.input) {
+          d.input.focus();
+          d.input.select();
+        } else if (o.danger) {
+          d.cancel.focus(); // 删除类弹窗默认停在「取消」上，手滑按回车不会删
+        } else {
+          d.ok.focus();
+        }
+      });
+      d.root.addEventListener('hidden.bs.modal', function () {
+        modal.dispose();
+        d.root.remove();
+        resolve(result);
+      });
+      modal.show();
+    });
+  }
+
+  function askInput(o) {
+    var opts = Object.assign({}, o, { input: true });
+    return openDialog(opts);
+  }
+  function askConfirm(o) { return openDialog(Object.assign({}, o, { input: false })); }
 
   // ---------- 表单校验 ----------
   function fieldOf(input) { return input.closest('.form-group'); }
@@ -176,11 +335,6 @@
       });
     },
 
-    'close-dialog': function (el) {
-      var dialog = el.closest('.modal');
-      if (dialog) { dialog.classList.remove('show'); }
-    },
-
     // ----- 域名池 -----
     'delete-domain': function (el) { deleteDomains([el.closest('tr').dataset.domain], el); },
     'delete-selected': function (el) {
@@ -190,25 +344,55 @@
     },
     'edit-note': function (el) {
       var row = el.closest('tr');
-      var note = window.prompt('备注（留空表示清除）：', row.dataset.note || '');
-      if (note === null) { return; }
-      api('PUT', '/admin/api/domains/' + encodeURIComponent(row.dataset.domain), { note: note })
-        .then(function () { flash('备注已保存'); location.reload(); }, fail);
+      askInput({
+        title: '编辑备注',
+        icon: '#icon-edit',
+        subject: row.dataset.domain,
+        subjectLabel: '根域名',
+        label: '备注',
+        placeholder: '留空表示清除备注',
+        value: row.dataset.note || '',
+        allowEmpty: true,
+        maxLength: 500,
+        confirmText: '保存'
+      }).then(function (note) {
+        if (note === null) { return; }
+        return api('PUT', '/admin/api/domains/' + encodeURIComponent(row.dataset.domain), { note: note.trim() })
+          .then(function () { flash('备注已保存'); location.reload(); }, fail);
+      });
     },
 
     // ----- 短链 -----
     'delete-url': function (el) {
       var row = el.closest('tr');
-      if (!window.confirm('确定删除短链「' + row.dataset.name + '」吗？已经发出的这条短链会失效，删除后不能恢复。')) { return; }
-      api('DELETE', '/admin/api/urls/' + row.dataset.id)
-        .then(function () { flash('短链已删除'); location.reload(); }, fail);
+      askConfirm({
+        title: '删除短链',
+        icon: '#icon-trash',
+        danger: true,
+        subject: row.dataset.name,
+        message: '已经发出的这条短链会失效，删除后不能恢复。',
+        confirmText: '删除短链'
+      }).then(function (yes) {
+        if (!yes) { return; }
+        return api('DELETE', '/admin/api/urls/' + row.dataset.id)
+          .then(function () { flash('短链已删除'); location.reload(); }, fail);
+      });
     },
     'remove-from-category': function (el) {
       var row = el.closest('tr');
       var cat = el.closest('[data-category]').dataset.category;
-      if (!window.confirm('把「' + row.dataset.name + '」移出这个分类吗？短链本身不会被删除。')) { return; }
-      api('DELETE', '/admin/api/urls/' + row.dataset.id + '/categories/' + cat)
-        .then(function () { flash('已移出分类'); location.reload(); }, fail);
+      askConfirm({
+        title: '移出分类',
+        icon: '#icon-folder-off',
+        danger: true,
+        subject: row.dataset.name,
+        message: '把这条短链移出当前分类。短链本身不会被删除。',
+        confirmText: '移出分类'
+      }).then(function (yes) {
+        if (!yes) { return; }
+        return api('DELETE', '/admin/api/urls/' + row.dataset.id + '/categories/' + cat)
+          .then(function () { flash('已移出分类'); location.reload(); }, fail);
+      });
     },
 
     // ----- 分类 -----
@@ -216,17 +400,28 @@
       var row = el.closest('tr');
       var modal = $('#category-modal');
       var form = $('#category-edit-form');
+      var Modal = modalClass();
+      if (!modal || !form || !Modal) { toast('页面组件没有加载完整，请刷新页面后重试', 'err'); return; }
       clearErrors(form);
       form.elements.id.value = row.dataset.id;
       form.elements.name.value = row.dataset.name;
       form.elements.note.value = row.dataset.note;
-      if (modal) { modal.classList.add('show'); }
+      Modal.getOrCreateInstance(modal).show();
     },
     'delete-category': function (el) {
       var row = el.closest('tr');
-      if (!window.confirm('确定删除分类「' + row.dataset.name + '」吗？分类里的短链不会被删除，只是不再属于这个分类。')) { return; }
-      api('DELETE', '/admin/api/categories/' + row.dataset.id)
-        .then(function () { flash('分类已删除'); location.reload(); }, fail);
+      askConfirm({
+        title: '删除分类',
+        icon: '#icon-trash',
+        danger: true,
+        subject: row.dataset.name,
+        message: '分类里的短链不会被删除，只是不再属于这个分类。删除后不能恢复。',
+        confirmText: '删除分类'
+      }).then(function (yes) {
+        if (!yes) { return; }
+        return api('DELETE', '/admin/api/categories/' + row.dataset.id)
+          .then(function () { flash('分类已删除'); location.reload(); }, fail);
+      });
     },
 
     // ----- 拨测监测 -----
@@ -253,11 +448,20 @@
   });
 
   function deleteDomains(list, button) {
-    var text = list.length === 1
-      ? '确定删除域名 ' + list[0] + ' 吗？'
-      : '确定删除选中的 ' + list.length + ' 个域名吗？';
-    text += '\n只删除池子里的记录，不改已经发出的短链。已经接入 Cloudflare 的域名会先清理它的 @ 和 * 解析记录。';
-    if (!window.confirm(text)) { return; }
+    askConfirm({
+      title: list.length === 1 ? '删除域名' : '批量删除域名',
+      icon: '#icon-trash',
+      danger: true,
+      subject: list.length === 1 ? list[0] : '已选 ' + list.length + ' 个域名',
+      items: list.length === 1 ? null : list,
+      message: '只删除池子里的记录，不改已经发出的短链。已经接入 Cloudflare 的域名会先清理它的 @ 和 * 解析记录。',
+      confirmText: list.length === 1 ? '删除域名' : '删除 ' + list.length + ' 个域名'
+    }).then(function (yes) {
+      if (yes) { runDeleteDomains(list, button); }
+    });
+  }
+
+  function runDeleteDomains(list, button) {
     busy(button, true);
     api('DELETE', '/admin/api/domains', { domains: list }).then(function (res) {
       busy(button, false);
@@ -421,6 +625,14 @@
           .then(function () { flash('分类已创建'); location.reload(); }, function (err) { busy(button, false); fail(err); });
       });
     }
+    var editModal = $('#category-modal');
+    if (editModal) {
+      editModal.addEventListener('shown.bs.modal', function () {
+        var name = $('input[name=name]', editModal);
+        name.focus();
+        name.select();
+      });
+    }
     var edit = $('#category-edit-form');
     if (edit) {
       edit.addEventListener('submit', function (e) {
@@ -501,7 +713,19 @@
       toast('Cloudflare 的配置还没有填完整，请先在上方「设置」里补齐，保存后不用重启', 'err');
       return;
     }
-    if (!window.confirm('将把 ' + list.length + ' 个域名接入 Cloudflare：写入 @ 和 * 解析记录并配置证书。这可能需要几十秒，确定开始吗？')) { return; }
+    askConfirm({
+      title: '接入 Cloudflare',
+      icon: '#icon-cloud',
+      subject: list.length === 1 ? list[0] : '已选 ' + list.length + ' 个域名',
+      items: list.length === 1 ? null : list,
+      message: '将写入 @ 和 * 解析记录并配置证书。这可能需要几十秒，开始后请不要关闭页面。',
+      confirmText: '开始接入'
+    }).then(function (yes) {
+      if (yes) { runCloudflareAdd(list, button); }
+    });
+  }
+
+  function runCloudflareAdd(list, button) {
     busy(button, true);
     var box = $('#cf-result');
     box.innerHTML = '<div class="result wait">正在接入，请不要关闭页面…</div>';
@@ -539,19 +763,6 @@
       toast(pooled + ' 个已入池，' + (results.length - pooled) + ' 个未入池', pooled === results.length ? 'ok' : 'info');
     }, function (err) { busy(button, false); box.innerHTML = ''; fail(err); });
   }
-
-  // ---------- 模态框关闭 ----------
-  document.addEventListener('click', function (e) {
-    if (e.target.matches('.modal-close') || e.target.closest('.modal-close')) {
-      var modal = e.target.closest('.modal');
-      if (modal) { modal.classList.remove('show'); }
-    }
-  });
-  document.addEventListener('click', function (e) {
-    if (e.target.matches('.modal') && e.target === e.target) {
-      e.target.classList.remove('show');
-    }
-  });
 
   // ---------- 浏览统计页 ----------
   function initStats() {
@@ -592,52 +803,14 @@
     }
   }
 
+  // 插件页的确认框和其他页共用同一套页内模态框（askConfirm），这里只保留原来的调用方式
   function pluginConfirm(opts) {
-    return new Promise(function (resolve) {
-      var overlay = document.createElement('div');
-      overlay.className = 'modal show';
-      overlay.setAttribute('role', 'dialog');
-      overlay.setAttribute('aria-modal', 'true');
-      var card = document.createElement('div');
-      card.className = 'modal-card';
-      var head = document.createElement('div');
-      head.className = 'modal-head';
-      var title = document.createElement('h3');
-      title.className = 'modal-title';
-      title.textContent = opts.title;
-      head.appendChild(title);
-      var body = document.createElement('div');
-      body.className = 'modal-body';
-      body.textContent = opts.message;
-      var foot = document.createElement('div');
-      foot.className = 'modal-foot';
-      var cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'btn';
-      cancel.textContent = '取消';
-      var ok = document.createElement('button');
-      ok.type = 'button';
-      ok.className = 'btn ' + (opts.danger ? 'btn-danger' : 'btn-primary');
-      ok.textContent = opts.okText || '确定';
-      foot.appendChild(cancel);
-      foot.appendChild(ok);
-      card.appendChild(head);
-      card.appendChild(body);
-      card.appendChild(foot);
-      overlay.appendChild(card);
-      document.body.appendChild(overlay);
-
-      function onKey(e) { if (e.key === 'Escape') { done(false); } }
-      function done(value) {
-        document.removeEventListener('keydown', onKey);
-        overlay.remove();
-        resolve(value);
-      }
-      document.addEventListener('keydown', onKey);
-      cancel.addEventListener('click', function () { done(false); });
-      ok.addEventListener('click', function () { done(true); });
-      overlay.addEventListener('click', function (e) { if (e.target === overlay) { done(false); } });
-      ok.focus();
+    return askConfirm({
+      title: opts.title,
+      message: opts.message,
+      danger: opts.danger,
+      confirmText: opts.okText || '确定',
+      icon: opts.danger ? '#icon-alert-triangle' : '#icon-info-circle'
     });
   }
 

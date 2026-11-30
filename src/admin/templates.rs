@@ -743,13 +743,17 @@ pub fn categories_body(categories: &[CategoryView]) -> String {
         html.push_str("</tbody></table></div></div>");
     }
     html.push_str(
-        r##"<dialog id="category-dialog" class="dialog"><form id="category-edit-form" novalidate class="dialog-content">
-<h3 class="dialog-title">编辑分类</h3>
+        r##"<div class="modal modal-blur fade mh-dialog" id="category-modal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="category-modal-title" aria-hidden="true"><div class="modal-dialog modal-dialog-centered" role="document">
+<form class="modal-content" id="category-edit-form" novalidate>
+<div class="modal-status bg-primary"></div>
+<div class="modal-header"><h5 class="modal-title" id="category-modal-title"><span class="dialog-badge dialog-badge-primary"><svg class="icon"><use href="#icon-edit"/></svg></span><span>编辑分类</span></h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button></div>
+<div class="modal-body">
 <input type="hidden" name="id">
-<div><label class="form-label">名称<span class="form-required">*</span></label><input type="text" id="ce-name" name="name" class="form-control" autocomplete="off"><div class="form-feedback"></div></div>
-<div style="margin-top:12px"><label class="form-label">备注</label><input type="text" id="ce-note" name="note" class="form-control" autocomplete="off"></div>
-<div class="form-actions"><button type="submit" class="btn btn-primary"><svg class="icon"><use href="#icon-device-floppy"/></svg>保存</button><button type="button" class="btn btn-ghost" data-action="close-dialog">取消</button></div>
-</form></dialog>"##,
+<div class="form-group"><label class="form-label" for="ce-name">名称<span class="form-required">*</span></label><input type="text" id="ce-name" name="name" class="form-control" autocomplete="off"><div class="form-feedback"></div></div>
+<div class="form-group mt-3"><label class="form-label" for="ce-note">备注</label><input type="text" id="ce-note" name="note" class="form-control" autocomplete="off"></div>
+</div>
+<div class="modal-footer"><button type="button" class="btn btn-ghost" data-bs-dismiss="modal">取消</button><button type="submit" class="btn btn-primary"><svg class="icon"><use href="#icon-device-floppy"/></svg>保存</button></div>
+</form></div></div>"##,
     );
     html
 }
