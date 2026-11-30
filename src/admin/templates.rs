@@ -303,7 +303,7 @@ pub fn dashboard_body(data: &OverviewData) -> String {
     if count("entry") == 0 {
         html.push_str(&notice_no_entry());
     }
-    html.push_str("<div class=\"row\">");
+    html.push_str("<div class=\"row g-3\">");
     for (pool, label, icon, color) in [
         ("entry", "入口域名", "world", "primary"),
         ("transit", "中转域名", "menu-2", "info"),
@@ -312,14 +312,13 @@ pub fn dashboard_body(data: &OverviewData) -> String {
         let n = count(pool);
         let p = pooled(pool);
         html.push_str(&format!(
-            "<a href=\"/admin/domains#pool-{pool}\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
-             <div class=\"stat-icon {color}\"><svg class=\"icon\"><use href=\"#icon-{icon}\"/></svg></div>\
-             <div class=\"stat-content\">\
-             <div class=\"stat-label\">{label}</div>\
-             <div class=\"stat-value\">{n}</div>\
-             <div class=\"stat-description\">已入池 {p} 个</div>\
-             </div>\
-             </a>",
+            "<div class=\"col-md-4\"><a href=\"/admin/domains#pool-{pool}\" class=\"card card-sm\" style=\"text-decoration: none; color: inherit;\">\
+             <div class=\"card-body\"><div class=\"row align-items-center\">\
+             <div class=\"col-auto\"><span class=\"bg-{color} text-white avatar\"><svg class=\"icon\"><use href=\"#icon-{icon}\"/></svg></span></div>\
+             <div class=\"col\"><div class=\"font-weight-medium\">{label}</div><div class=\"text-muted text-sm\">已入池 {p} 个</div></div>\
+             <div class=\"col-auto\" style=\"font-size: 1.5rem;\"><div class=\"stat-value\">{n}</div></div>\
+             </div></div>\
+             </a></div>",
             pool = pool,
             label = label,
             icon = icon,
@@ -328,22 +327,20 @@ pub fn dashboard_body(data: &OverviewData) -> String {
             p = p
         ));
     }
-    html.push_str(&format!("<a href=\"/admin/urls\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
-                 <div class=\"stat-icon primary\"><svg class=\"icon\"><use href=\"#icon-link\"/></svg></div>\
-                 <div class=\"stat-content\">\
-                 <div class=\"stat-label\">短链</div>\
-                 <div class=\"stat-value\">{}</div>\
-                 <div class=\"stat-description\">全部短链</div>\
-                 </div>\
-                 </a>", data.url_count));
-    html.push_str(&format!("<a href=\"/admin/categories\" class=\"stat-card\" style=\"text-decoration: none; color: inherit;\">\
-                 <div class=\"stat-icon success\"><svg class=\"icon\"><use href=\"#icon-folder\"/></svg></div>\
-                 <div class=\"stat-content\">\
-                 <div class=\"stat-label\">分类</div>\
-                 <div class=\"stat-value\">{}</div>\
-                 <div class=\"stat-description\">全部分类</div>\
-                 </div>\
-                 </a></div>", data.category_count));
+    html.push_str(&format!("<div class=\"col-md-4\"><a href=\"/admin/urls\" class=\"card card-sm\" style=\"text-decoration: none; color: inherit;\">\
+                 <div class=\"card-body\"><div class=\"row align-items-center\">\
+                 <div class=\"col-auto\"><span class=\"bg-primary text-white avatar\"><svg class=\"icon\"><use href=\"#icon-link\"/></svg></span></div>\
+                 <div class=\"col\"><div class=\"font-weight-medium\">短链</div><div class=\"text-muted text-sm\">全部短链</div></div>\
+                 <div class=\"col-auto\" style=\"font-size: 1.5rem;\"><div class=\"stat-value\">{}</div></div>\
+                 </div></div>\
+                 </a></div>", data.url_count));
+    html.push_str(&format!("<div class=\"col-md-4\"><a href=\"/admin/categories\" class=\"card card-sm\" style=\"text-decoration: none; color: inherit;\">\
+                 <div class=\"card-body\"><div class=\"row align-items-center\">\
+                 <div class=\"col-auto\"><span class=\"bg-success text-white avatar\"><svg class=\"icon\"><use href=\"#icon-folder\"/></svg></span></div>\
+                 <div class=\"col\"><div class=\"font-weight-medium\">分类</div><div class=\"text-muted text-sm\">全部分类</div></div>\
+                 <div class=\"col-auto\" style=\"font-size: 1.5rem;\"><div class=\"stat-value\">{}</div></div>\
+                 </div></div>\
+                 </a></div></div>", data.category_count));
 
     let s = data.switches;
     html.push_str(&format!(
@@ -798,19 +795,20 @@ pub fn category_detail_body(category: &CategoryView, urls: &[UrlView]) -> String
 pub fn switches_body(switches: &SwitchesRecord) -> String {
     let row = |key: &str, title: &str, on: bool, desc: &str| {
         format!(
-            "<div class=\"switch-row\"><div class=\"info\"><b>{title}</b><p>{desc}</p></div>\
-             <span class=\"switch-state\" data-state-for=\"{key}\">{state}</span>\
-             <button type=\"button\" class=\"switch\" role=\"switch\" aria-label=\"{title}\" aria-checked=\"{on}\" data-switch=\"{key}\"></button></div>",
+            "<div class=\"mb-3\"><label class=\"form-check form-switch\">\
+             <input class=\"form-check-input\" type=\"checkbox\" name=\"{key}\" data-switch=\"{key}\" aria-label=\"{title}\" aria-checked=\"{on}\" {checked}>\
+             <span class=\"form-check-label\"><b>{title}</b><br><small style=\"color: #6b7280;\">{desc}</small></span>\
+             </label></div>",
+            key = key,
             title = title,
             desc = desc,
-            key = key,
             on = on,
-            state = if on { "开启" } else { "关闭" },
+            checked = if on { "checked" } else { "" },
         )
     };
     format!(
-        "<div class=\"card\">{}{}{}</div>\
-         <div class=\"notice info\">三个开关是全局的，三个域名池共用。点开关立即生效。监测插件只上报颜色，不会自动拨动调度开关；域名恢复正常后开关也停在你设置的位置。</div>",
+        "<div class=\"card\"><div class=\"card-body\">{}{}{}</div></div>\
+         <div class=\"alert alert-info\"><strong>说明：</strong>三个开关是全局的，三个域名池共用。切换开关立即生效。监测插件只上报颜色，不会自动拨动调度开关；域名恢复正常后开关也停在你设置的位置。</div>",
         row(
             "dispatch",
             "调度开关",
