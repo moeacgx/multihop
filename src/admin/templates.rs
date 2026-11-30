@@ -202,27 +202,27 @@ fn override_label(value: &str) -> &'static str {
 
 fn color_badge(color: Option<&str>) -> String {
     match color {
-        Some("normal") => "<span class=\"badge badge-success\">正常</span>".to_string(),
-        Some("yellow") => "<span class=\"badge badge-warning\">黄色</span>".to_string(),
-        Some("red") => "<span class=\"badge badge-danger\">红色</span>".to_string(),
-        _ => "<span class=\"badge badge-secondary\">未检测</span>".to_string(),
+        Some("normal") => "<span class=\"badge bg-green-lt\">正常</span>".to_string(),
+        Some("yellow") => "<span class=\"badge bg-yellow-lt\">黄色</span>".to_string(),
+        Some("red") => "<span class=\"badge bg-red-lt\">红色</span>".to_string(),
+        _ => "<span class=\"badge bg-secondary-lt\">未检测</span>".to_string(),
     }
 }
 
 fn pooled_badge(pooled: bool) -> String {
     if pooled {
-        "<span class=\"badge badge-success\">已入池</span>".to_string()
+        "<span class=\"badge bg-green-lt\">已入池</span>".to_string()
     } else {
-        "<span class=\"badge badge-secondary\">未入池</span> <small style=\"color: #6b7280;\">需要 Cloudflare 接入成功（DNS 和证书都好）后才入池，<a href=\"/admin/cloudflare\">去接入</a></small>"
+        "<span class=\"badge bg-secondary-lt\">未入池</span> <small style=\"color: #6b7280;\">需要 Cloudflare 接入成功（DNS 和证书都好）后才入池，<a href=\"/admin/cloudflare\">去接入</a></small>"
             .to_string()
     }
 }
 
 fn on_off_badge(on: bool) -> String {
     if on {
-        "<span class=\"badge badge-success\">开启</span>".to_string()
+        "<span class=\"badge bg-green-lt\">开启</span>".to_string()
     } else {
-        "<span class=\"badge badge-secondary\">关闭</span>".to_string()
+        "<span class=\"badge bg-secondary-lt\">关闭</span>".to_string()
     }
 }
 
@@ -407,7 +407,7 @@ fn checks_table(checks: &[MonitorCheck], empty: &str) -> String {
         let result = if c.ok {
             color_badge(c.color.as_deref())
         } else {
-            "<span class=\"badge badge-danger\">检测失败</span>".to_string()
+            "<span class=\"badge bg-red-lt\">检测失败</span>".to_string()
         };
         html.push_str(&format!(
             "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
@@ -440,7 +440,7 @@ pub fn domains_body(domains: &[DomainView]) -> String {
 <div class="card-body">
 <form id="domain-form" novalidate>
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem;">
-<div class="form-group"><label class="form-label">域名池<span class="form-required">*</span></label><select id="d-pool" name="pool" class="form-control"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
+<div class="form-group"><label class="form-label">域名池<span class="form-required">*</span></label><select id="d-pool" name="pool" class="form-select"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
 <div class="form-group"><label class="form-label">根域名<span class="form-required">*</span></label><input type="text" id="d-root" name="root_domain" class="form-control" placeholder="例如 example.com" autocomplete="off"><div class="form-feedback"></div></div>
 <div class="form-group" data-entry-only style="display: none;"><label class="form-label">入口前缀<span class="form-required">*</span></label><input type="text" id="d-prefix" name="prefix" class="form-control" placeholder="例如 go" autocomplete="off"><div class="form-hint">入口地址是「前缀.根域名」，添加后前缀不能改。</div><div class="form-feedback"></div></div>
 <div class="form-group"><label class="form-label">备注</label><input type="text" id="d-note" name="note" class="form-control" autocomplete="off"></div>
@@ -453,7 +453,7 @@ pub fn domains_body(domains: &[DomainView]) -> String {
 <div class="card-body">
 <form id="batch-form" novalidate>
 <div style="display: grid; gap: 1.5rem;">
-<div class="form-group"><label class="form-label">域名池<span class="form-required">*</span></label><select id="b-pool" name="pool" class="form-control"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
+<div class="form-group"><label class="form-label">域名池<span class="form-required">*</span></label><select id="b-pool" name="pool" class="form-select"><option value="entry">入口池</option><option value="transit">中转池</option><option value="exit">出口池</option></select></div>
 <div class="form-group" data-entry-only style="display: none;"><label class="form-label">默认入口前缀</label><input type="text" id="b-prefix" name="prefix" class="form-control" placeholder="例如 go" autocomplete="off"><div class="form-hint">某一行没写前缀时用它。</div></div>
 <div class="form-group"><label class="form-label">域名列表<span class="form-required">*</span></label><textarea id="b-text" name="text" class="form-control" placeholder="每行一个，例如：&#10;a.example.com&#10;b.example.com&#10;入口池可以写成：根域名 前缀 备注"></textarea><div class="form-hint">每行一个域名。同一行里的根域名、前缀、备注用空格、逗号或制表符分开。每一行单独判断，写错的行不影响其他行。</div><div class="form-feedback"></div></div>
 </div>
@@ -470,7 +470,7 @@ pub fn domains_body(domains: &[DomainView]) -> String {
         let rows: Vec<&DomainView> = domains.iter().filter(|d| d.pool == pool).collect();
         html.push_str(&format!(
             "<section class=\"card\" id=\"pool-{pool}\" data-pool=\"{pool}\"><div class=\"card-header\" style=\"display: flex; justify-content: space-between; align-items: center;\"><div><h3 style=\"margin: 0;\">{label}</h3><small style=\"color: #6b7280;\">共 {n} 个，已入池 {p} 个</small></div>\
-             <div style=\"display: flex; gap: 0.75rem;\"><button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-selected\">删除选中</button></div></div>",
+             <div style=\"display: flex; gap: 0.75rem;\"><button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-selected\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg>删除选中</button></div></div>",
             pool = pool,
             label = pool_label(pool),
             n = rows.len(),
@@ -507,7 +507,7 @@ pub fn domains_body(domains: &[DomainView]) -> String {
                 .unwrap_or_default();
             html.push_str(&format!(
                 "<tr data-domain=\"{dom}\" data-note=\"{note_attr}\"><td><input type=\"checkbox\" class=\"row-check form-check-input\" value=\"{dom}\" aria-label=\"选择 {dom}\"></td><td><code>{dom}</code></td>{entry}<td>{note}</td><td>{pooled}</td><td>{color}{reason}</td><td>{time}</td>\
-                 <td><div style=\"display: flex; gap: 0.5rem; flex-wrap: wrap;\"><button type=\"button\" class=\"btn btn-sm btn-secondary\" data-action=\"edit-note\">编辑备注</button><button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-domain\">删除</button></div></td></tr>",
+                 <td><div style=\"display: flex; gap: 0.5rem; flex-wrap: wrap;\"><button type=\"button\" class=\"btn btn-sm btn-secondary\" data-action=\"edit-note\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg>编辑</button><button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-domain\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg>删除</button></div></td></tr>",
                 dom = esc(&d.root_domain),
                 note_attr = esc(d.note.as_deref().unwrap_or("")),
                 entry = entry_cell,
@@ -545,8 +545,8 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
         ));
     }
     let mut html = format!(
-        "<div class=\"toolbar\"><a class=\"btn primary\" href=\"/admin/urls/new\">新建短链</a>\
-         <label for=\"category-filter\">分类：</label><select id=\"category-filter\" style=\"width:auto\">{}</select>\
+        "<div class=\"toolbar\"><a class=\"btn primary\" href=\"/admin/urls/new\"><svg class=\"icon\"><use href=\"#icon-plus\"/></svg>新建短链</a>\
+         <label for=\"category-filter\">分类：</label><select id=\"category-filter\" class=\"form-select\" style=\"width:auto\">{}</select>\
          <span class=\"spacer\"></span><span class=\"sub\">共 {} 条</span></div>",
         options,
         urls.len()
@@ -580,7 +580,7 @@ pub fn urls_body(urls: &[UrlView], categories: &[CategoryView], current: Option<
             .unwrap_or_default();
         html.push_str(&format!(
             "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td>{name}{note}</td><td>{short}</td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\">{link}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
-             <td class=\"actions\"><a class=\"btn sm\" href=\"/admin/urls/{id}/edit\">编辑</a><button type=\"button\" class=\"btn sm danger\" data-action=\"delete-url\">删除</button></td></tr>",
+             <td class=\"actions\"><a class=\"btn sm\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg>编辑</a><button type=\"button\" class=\"btn sm danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg>删除</button></td></tr>",
             id = u.id,
             name_attr = esc(&u.name),
             name = esc(&u.name),
@@ -681,7 +681,7 @@ pub fn url_form_body(
 <div class="field"><label for="u-ep">出口页面</label><select id="u-ep" name="exit_page_override">{ep_options}</select></div>
 <div class="field wide"><label>分类</label><div class="checks">{category_checks}</div></div>
 </div>
-<div class="form-actions"><button type="submit" class="btn primary">{submit}</button><a class="btn" href="/admin/urls">取消</a></div>
+<div class="form-actions"><button type="submit" class="btn primary"><svg class="icon"><use href="#icon-device-floppy"/></svg>{submit}</button><a class="btn" href="/admin/urls"><svg class="icon"><use href="#icon-arrow-left"/></svg>取消</a></div>
 </form>
 </div>"##,
         id = esc(&id_attr),
@@ -722,7 +722,7 @@ pub fn categories_body(categories: &[CategoryView]) -> String {
 <div class="field"><label for="c-name">名称<span class="req">*</span></label><input type="text" id="c-name" name="name" autocomplete="off"><div class="error"></div></div>
 <div class="field"><label for="c-note">备注</label><input type="text" id="c-note" name="note" autocomplete="off"></div>
 </div>
-<div class="form-actions"><button type="submit" class="btn primary">新建</button></div>
+<div class="form-actions"><button type="submit" class="btn primary"><svg class="icon"><use href="#icon-plus"/></svg>新建</button></div>
 </form>
 </div>
 "##,
@@ -737,7 +737,7 @@ pub fn categories_body(categories: &[CategoryView]) -> String {
         for c in categories {
             html.push_str(&format!(
                 "<tr data-id=\"{id}\" data-name=\"{name}\" data-note=\"{note}\"><td><a href=\"/admin/categories/{id}\">{name}</a></td><td>{note}</td><td>{count}</td>\
-                 <td class=\"actions\"><a class=\"btn sm\" href=\"/admin/categories/{id}\">查看短链</a><button type=\"button\" class=\"btn sm\" data-action=\"edit-category\">编辑</button><button type=\"button\" class=\"btn sm danger\" data-action=\"delete-category\">删除</button></td></tr>",
+                 <td class=\"actions\"><a class=\"btn sm\" href=\"/admin/categories/{id}\"><svg class=\"icon\"><use href=\"#icon-file-text\"/></svg>查看</a><button type=\"button\" class=\"btn sm\" data-action=\"edit-category\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg>编辑</button><button type=\"button\" class=\"btn sm danger\" data-action=\"delete-category\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg>删除</button></td></tr>",
                 id = c.id,
                 name = esc(&c.name),
                 note = esc(c.note.as_deref().unwrap_or("")),
@@ -752,7 +752,7 @@ pub fn categories_body(categories: &[CategoryView]) -> String {
 <input type="hidden" name="id">
 <div class="field"><label for="ce-name">名称<span class="req">*</span></label><input type="text" id="ce-name" name="name" autocomplete="off"><div class="error"></div></div>
 <div class="field" style="margin-top:12px"><label for="ce-note">备注</label><input type="text" id="ce-note" name="note" autocomplete="off"></div>
-<div class="form-actions"><button type="submit" class="btn primary">保存</button><button type="button" class="btn" data-action="close-dialog">取消</button></div>
+<div class="form-actions"><button type="submit" class="btn primary"><svg class="icon"><use href="#icon-device-floppy"/></svg>保存</button><button type="button" class="btn" data-action="close-dialog"><svg class="icon"><use href="#icon-arrow-left"/></svg>取消</button></div>
 </form></dialog>"##,
     );
     html
