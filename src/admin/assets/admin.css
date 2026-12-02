@@ -350,11 +350,19 @@ code {
   margin-left: var(--mh-aside-width);
   padding: 0 32px 56px 32px;
 }
+/* 内容随窗口铺满，左右只留 .app-main 的内边距。表格页因此能用满整行；图表、表单这类
+   阅读型页面上限 1440px 并居中，超宽屏上不会拉成一条。 */
 .app-content {
-  max-width: 1280px;
   width: 100%;
-  margin: 0 auto;
   min-width: 0;
+}
+body[data-page="dashboard"] .app-content,
+body[data-page="switches"] .app-content,
+body[data-page="plugins"] .app-content,
+body[data-page="monitor"] .app-content,
+body[data-page="cloudflare"] .app-content {
+  max-width: 1440px;
+  margin: 0 auto;
 }
 
 /* ========== 页头 ========== */
@@ -794,6 +802,311 @@ textarea.form-control {
 .sub {
   font-size: 12.5px;
   color: var(--mh-text-3);
+}
+
+/* ========== 短链列表 ========== */
+
+.url-search {
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 420px;
+}
+.url-list-card {
+  overflow: hidden;
+}
+.urls-wrap {
+  overflow-x: visible;
+}
+.player-hide {
+  display: none;
+}
+/* 固定布局 + 全百分比列宽：表格永远等于卡片宽度，长内容省略，不会出现横向滑条 */
+.urls-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.urls-table > :not(caption) > * > * {
+  padding: 12px 14px;
+}
+.urls-table col.col-id {
+  width: 5%;
+}
+.urls-table col.col-name {
+  width: 11%;
+}
+.urls-table col.col-addr {
+  width: 30%;
+}
+.urls-table col.col-people {
+  width: 10%;
+}
+.urls-table col.col-target {
+  width: 10%;
+}
+.urls-table col.col-chain {
+  width: 15%;
+}
+.urls-table col.col-cats {
+  width: 10%;
+}
+.urls-table col.col-actions {
+  width: 9%;
+}
+.urls-table td {
+  min-width: 0;
+}
+/* 人数列表头固定两行：今日真人 / 近 7 天真人，不再因为列窄断在词中间 */
+.urls-table thead th.th-people {
+  min-width: 0;
+  font-size: 12px;
+  white-space: normal;
+}
+.urls-table thead th.th-people span {
+  display: block;
+  white-space: nowrap;
+}
+.urls-table td.td-actions {
+  padding-right: 8px;
+  padding-left: 8px;
+}
+.urls-table .td-actions .btn {
+  min-height: 28px;
+  padding: 3px 5px;
+}
+.urls-table .td-actions .btn .icon {
+  width: 16px;
+  height: 16px;
+}
+.urls-table .td-id .badge {
+  white-space: nowrap;
+}
+.url-name {
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--mh-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.url-note {
+  margin-top: 1px;
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--mh-text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.addr-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.addr-link {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.addr-link code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.addr-cell .btn {
+  flex: none;
+  min-height: 26px;
+  padding: 2px 5px;
+}
+.addr-cell .btn .icon {
+  width: 15px;
+  height: 15px;
+}
+.addr-flag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--mh-text-3);
+  cursor: default;
+}
+.addr-flag .icon {
+  width: 17px;
+  height: 17px;
+}
+.addr-flag.is-warning {
+  color: var(--mh-warning);
+}
+.target-link {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.people-cell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+.people-label {
+  display: none;
+}
+.people-num {
+  display: inline-block;
+  min-width: 2ch;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.people-sep {
+  color: var(--mh-text-3);
+}
+.chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.chain-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--mh-text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.chain-chip .icon {
+  width: 15px;
+  height: 15px;
+}
+.chain-num {
+  font-variant-numeric: tabular-nums;
+}
+.chain-layers.is-zero {
+  color: var(--mh-text-3);
+  opacity: 0.7;
+}
+.chain-toggle {
+  position: relative;
+  border-color: var(--mh-line);
+  color: var(--mh-text-3);
+}
+.chain-toggle.is-on {
+  border-color: var(--mh-primary);
+  background: var(--mh-primary);
+  color: #fff;
+}
+/* 强制关：在门形图标上画一道斜杠 */
+.chain-toggle.is-off::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 50%;
+  height: 1.6px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: translateY(-50%) rotate(-45deg);
+}
+.cat-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.cat-list .badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cat-more {
+  cursor: default;
+}
+
+/* 窄屏：短链表格改成卡片式堆叠，所有字段都留在卡片里，不靠横向滑条 */
+@media (max-width: 991.98px) {
+  .urls-wrap {
+    overflow: visible;
+  }
+  .urls-table,
+  .urls-table tbody,
+  .urls-table tr,
+  .urls-table td {
+    display: block;
+    width: 100%;
+  }
+  .urls-table colgroup,
+  .urls-table thead {
+    display: none;
+  }
+  .urls-table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "id name actions"
+      "addr addr addr"
+      "target target target"
+      "chain chain chain"
+      "people cats cats";
+    gap: 8px 12px;
+    align-items: center;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--mh-line);
+  }
+  .urls-table tr:last-child {
+    border-bottom: 0;
+  }
+  .urls-table td {
+    padding: 0;
+    border: 0;
+  }
+  .urls-table .td-id {
+    grid-area: id;
+  }
+  .urls-table .td-name {
+    grid-area: name;
+  }
+  .urls-table .td-addr {
+    grid-area: addr;
+  }
+  .urls-table .td-target {
+    grid-area: target;
+  }
+  .urls-table .td-chain {
+    grid-area: chain;
+  }
+  .urls-table .td-people {
+    grid-area: people;
+  }
+  .urls-table .td-cats {
+    grid-area: cats;
+  }
+  .urls-table .td-actions {
+    grid-area: actions;
+  }
+  .urls-table .cell-actions {
+    flex-wrap: nowrap;
+  }
+  .people-label {
+    display: inline;
+    margin-right: 2px;
+    font-size: 12px;
+    color: var(--mh-text-3);
+  }
+  .people-sep {
+    margin: 0 2px;
+  }
+  /* 悬停提示在触摸设备上没有意义，但键盘聚焦仍然可用；卡片里图标已经有 aria-label */
+  .urls-table .td-cats {
+    justify-self: end;
+  }
 }
 
 /* ========== 徽标 ========== */

@@ -222,19 +222,71 @@ fn pool_label(pool: &str) -> &'static str {
     }
 }
 
-fn exit_mode_label(mode: &str) -> &'static str {
-    match mode {
-        "nested" => "在出口域名上嵌套打开",
-        _ => "直接跳到目标链接",
-    }
+/// 「链路」列：中转层数、出口方式和中转页 / 出口页覆盖都用图标和徽章表示，说明放在 Tabler
+/// 的 tooltip 里。整组图标紧凑排成一行，窄屏放不下时自动折行，不会把表格撑宽。
+fn chain_cell(url: &UrlView) -> String {
+    let layers = url.transit_layers;
+    let layers_title = format!("中转层数：{}", layers);
+    let zero = if layers == 0 { " is-zero" } else { "" };
+    let (exit_icon, exit_title) = match url.exit_mode.as_str() {
+        "nested" => ("app-window", "出口方式：在出口域名上嵌套打开"),
+        _ => ("external-link", "出口方式：直接跳到目标链接"),
+    };
+    format!(
+        "<div class=\"chain\">\
+         <span class=\"chain-chip chain-layers{zero}\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"{layers_title}\" tabindex=\"0\" aria-label=\"{layers_title}\"><svg class=\"icon\"><use href=\"#icon-stack-2\"/></svg><span class=\"chain-num\">{layers}</span></span>\
+         <span class=\"chain-chip chain-exit\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"{exit_title}\" tabindex=\"0\" aria-label=\"{exit_title}\"><svg class=\"icon\"><use href=\"#icon-{exit_icon}\"/></svg></span>\
+         {tp}{ep}</div>",
+        tp = override_chip("transit", &url.transit_page_override),
+        ep = override_chip("exit", &url.exit_page_override),
+    )
 }
 
-fn override_label(value: &str) -> &'static str {
-    match value {
-        "on" => "强制开",
-        "off" => "强制关",
-        _ => "跟随全局",
+/// 一个页面覆盖开关的小图标：跟随全局是灰色线框，强制开是主色实心，强制关是灰色线框加斜杠
+fn override_chip(kind: &str, value: &str) -> String {
+    let (icon, label) = match kind {
+        "transit" => ("door-enter", "中转页"),
+        _ => ("door-exit", "出口页"),
+    };
+    let (state, state_label) = match value {
+        "on" => ("is-on", "强制开"),
+        "off" => ("is-off", "强制关"),
+        _ => ("is-follow", "跟随全局"),
+    };
+    let title = format!("{}：{}", label, state_label);
+    format!(
+        "<span class=\"chain-chip chain-toggle {state}\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"{title}\" tabindex=\"0\" aria-label=\"{title}\"><svg class=\"icon\"><use href=\"#icon-{icon}\"/></svg></span>"
+    )
+}
+
+/// 分类徽章最多显示两个，其余折成「+N」，悬停列出全部
+fn category_cell(url: &UrlView) -> String {
+    if url.categories.is_empty() {
+        return "<span class=\"sub\">未分类</span>".to_string();
     }
+    let mut html = String::from("<div class=\"cat-list\">");
+    for c in url.categories.iter().take(2) {
+        html.push_str(&format!(
+            "<a href=\"/admin/categories/{}\" class=\"badge badge-sm bg-teal-lt\">{}</a>",
+            c.id,
+            esc(&c.name)
+        ));
+    }
+    if url.categories.len() > 2 {
+        let all = esc(&url
+            .categories
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join("、"));
+        html.push_str(&format!(
+            "<span class=\"badge badge-sm bg-secondary-lt cat-more\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"全部分类：{all}\" tabindex=\"0\" aria-label=\"全部 {} 个分类：{all}\">+{}</span>",
+            url.categories.len(),
+            url.categories.len() - 2
+        ));
+    }
+    html.push_str("</div>");
+    html
 }
 
 fn color_badge(color: Option<&str>) -> String {
@@ -278,28 +330,31 @@ fn copy_button(text: &str) -> String {
     )
 }
 
-/// The address people open, with a copy button. A link whose entry is not pooled yet shows the
-/// address too, but says it does not open until the entry domain is pooled.
+/// The address people open, on one line, with a copy button. A link whose entry is not pooled yet
+/// shows the address too, but flags it with an icon whose tooltip says it does not open until the
+/// entry domain is pooled. Addresses issued under earlier entries stay reachable through a second
+/// icon and its tooltip.
 fn short_link_cell(url: &UrlView) -> String {
     let Some(short) = &url.short_url else {
         return "<span class=\"sub\">还没有短码</span>".to_string();
     };
     let mut html = format!(
-        "<a href=\"{0}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\"><code>{0}</code></a> {1}",
+        "<div class=\"addr-cell\"><a href=\"{0}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"addr-link\" title=\"{0}\"><code>{0}</code></a>{1}",
         esc(short),
         copy_button(short)
     );
     if !url.entry_pooled {
         html.push_str(
-            "<div class=\"sub mt-1\"><span class=\"badge bg-warning-lt\">入口域名未入池</span> 现在还打不开：入口域名需要 Cloudflare 接入成功后才入池</div>",
+            "<span class=\"addr-flag is-warning\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"入口域名未入池，现在还打不开：入口域名需要 Cloudflare 接入成功后才入池\" tabindex=\"0\" aria-label=\"入口域名未入池\"><svg class=\"icon\"><use href=\"#icon-alert-circle\"/></svg></span>",
         );
     }
-    for earlier in &url.earlier_short_urls {
+    if !url.earlier_short_urls.is_empty() {
+        let addresses = esc(&url.earlier_short_urls.join("、"));
         html.push_str(&format!(
-            "<div class=\"sub mt-1\">换入口前发出的地址（仍然有效）：<code>{}</code></div>",
-            esc(earlier)
+            "<span class=\"addr-flag\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"换入口前发出的地址（仍然有效）：{addresses}\" tabindex=\"0\" aria-label=\"换入口前发出的地址\"><svg class=\"icon\"><use href=\"#icon-arrows-exchange\"/></svg></span>"
         ));
     }
+    html.push_str("</div>");
     html
 }
 
@@ -433,41 +488,41 @@ pub fn urls_body(
     }
     let mut html = format!(
         "<div class=\"page-toolbar\"><label class=\"page-toolbar-label\">分类筛选：</label><select id=\"category-filter\" class=\"form-select\" style=\"width:auto;max-width:200px\">{}</select>\
-         <input type=\"search\" id=\"url-search\" class=\"form-control\" style=\"width:auto;min-width:340px\" placeholder=\"搜索编号、名称、短码或目标网址\" aria-label=\"搜索短链\" autocomplete=\"off\"><span class=\"page-toolbar-spacer\"></span><span class=\"page-toolbar-sub\" id=\"url-count\">共 {} 条</span>\
+         <input type=\"search\" id=\"url-search\" class=\"form-control url-search\" placeholder=\"搜索编号、名称、短码或目标网址\" aria-label=\"搜索短链\" autocomplete=\"off\"><span class=\"page-toolbar-spacer\"></span><span class=\"page-toolbar-sub\" id=\"url-count\">共 {} 条</span>\
          <a class=\"btn btn-primary\" href=\"/admin/urls/new\"><svg class=\"icon\"><use href=\"#icon-plus\"/></svg>新建短链</a></div>",
         options,
         urls.len()
     );
-    html.push_str("<div class=\"card\">");
+    html.push_str("<div class=\"card url-list-card\">");
     if urls.is_empty() {
         html.push_str("<div class=\"card-body\"><div class=\"empty-state\"><div class=\"empty-state-icon\"><svg class=\"icon\"><use href=\"#icon-link-off\"/></svg></div><div class=\"empty-state-title\">还没有短链</div><div class=\"empty-state-text\">点上面的「新建短链」创建第一条。</div></div></div></div>");
         return html;
     }
-    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>编号</th><th>名称</th><th>最终访问地址</th><th class=\"th-people\">今日真人 / 近 7 天真人</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
+    html.push_str("<div class=\"table-wrap urls-wrap\"><table class=\"table table-hover urls-table\"><colgroup><col class=\"col-id\"><col class=\"col-name\"><col class=\"col-addr\"><col class=\"col-people\"><col class=\"col-target\"><col class=\"col-chain\"><col class=\"col-cats\"><col class=\"col-actions\"></colgroup><thead><tr><th>编号</th><th>名称</th><th>最终访问地址</th><th class=\"th-people\" aria-label=\"今日真人 / 近 7 天真人\"><span>今日真人</span><span>近 7 天真人</span></th><th>目标链接</th><th>链路</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
     for u in urls {
-        let cats = if u.categories.is_empty() {
-            "<span class=\"sub\">未分类</span>".to_string()
-        } else {
-            u.categories
-                .iter()
-                .map(|c| {
-                    format!(
-                        "<a href=\"/admin/categories/{}\" class=\"badge badge-sm bg-teal-lt\">{}</a>",
-                        c.id,
-                        esc(&c.name)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
         let note = u
             .note
             .as_deref()
-            .map(|n| format!("<span class=\"sub d-block\">{}</span>", esc(n)))
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                format!(
+                    "<div class=\"url-note\" title=\"{}\">{}</div>",
+                    esc(n),
+                    esc(n)
+                )
+            })
             .unwrap_or_default();
+        let (today, week) = visits.get(&u.id).copied().unwrap_or((0, 0));
         html.push_str(&format!(
-            "<tr data-id=\"{id}\" data-name=\"{name_attr}\" data-code=\"{code_attr}\" data-entry=\"{entry_attr}\" data-target=\"{target_attr}\"><td class=\"nowrap\"><code>#{id}</code></td><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td class=\"nowrap\">{seen}</td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
-             <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
+            "<tr data-id=\"{id}\" data-name=\"{name_attr}\" data-code=\"{code_attr}\" data-entry=\"{entry_attr}\" data-target=\"{target_attr}\">\
+             <td class=\"td-id\"><span class=\"badge bg-blue-lt\">#{id}</span></td>\
+             <td class=\"td-name\"><div class=\"url-name\" title=\"{name_attr}\">{name}</div>{note}</td>\
+             <td class=\"td-addr\">{short}</td>\
+             <td class=\"td-people\"><span class=\"people-cell\"><span class=\"people-item\"><span class=\"people-label\">今日</span><span class=\"people-num\">{today}</span></span><span class=\"people-sep\">/</span><span class=\"people-item\"><span class=\"people-label\">近 7 天</span><span class=\"people-num\">{week}</span></span></span></td>\
+             <td class=\"td-target\"><a class=\"target-link\" href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"{link}\">{link}</a></td>\
+             <td class=\"td-chain\">{chain}</td>\
+             <td class=\"td-cats\">{cats}</td>\
+             <td class=\"td-actions\"><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"编辑\" aria-label=\"编辑\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\" data-bs-toggle=\"tooltip\" data-bs-placement=\"top\" title=\"删除\" aria-label=\"删除\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
             id = u.id,
             name_attr = esc(&u.name),
             code_attr = esc(u.short_code.as_deref().unwrap_or("")),
@@ -476,17 +531,11 @@ pub fn urls_body(
             name = esc(&u.name),
             note = note,
             short = short_link_cell(u),
-            seen = {
-                let (today, week) = visits.get(&u.id).copied().unwrap_or((0, 0));
-                format!("{} / {}", today, week)
-            },
+            today = today,
+            week = week,
             link = esc(&u.link),
-            link_short = if u.link.len() > 60 { format!("{}...", &u.link[..57]) } else { esc(&u.link) },
-            layers = u.transit_layers,
-            mode = exit_mode_label(&u.exit_mode),
-            tp = override_label(&u.transit_page_override),
-            ep = override_label(&u.exit_page_override),
-            cats = cats,
+            chain = chain_cell(u),
+            cats = category_cell(u),
         ));
     }
     html.push_str("</tbody></table></div></div>");

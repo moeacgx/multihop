@@ -966,6 +966,18 @@ async fn url_pages_show_the_final_address_and_prefill_the_edit_form() {
         "最终访问地址旁要有复制按钮"
     );
     assert!(list.contains("在出口域名上嵌套打开"));
+    // 备注放在名称下面一行，长内容由 title 给出全文
+    assert!(list.contains("class=\"url-note\" title=\"备注内容\""));
+    // 「链路」用图标和 Tabler tooltip 表达，不再占三列文字
+    assert!(list.contains("<use href=\"#icon-stack-2\"/>"));
+    assert!(list.contains("<use href=\"#icon-app-window\"/>"));
+    assert!(list.contains("出口方式：在出口域名上嵌套打开"));
+    assert!(list.contains("中转页：跟随全局"));
+    assert!(list.contains("出口页：跟随全局"));
+    assert!(list.contains("data-bs-toggle=\"tooltip\""));
+    assert!(!list.contains("<th>中转层数</th>"));
+    assert!(!list.contains("<th>出口方式</th>"));
+    assert!(!list.contains("<th>中转页 / 出口页</th>"));
 
     let form = app.get(&format!("/admin/urls/{}/edit", id)).await.text;
     for word in [
@@ -995,6 +1007,60 @@ async fn url_pages_show_the_final_address_and_prefill_the_edit_form() {
     let new_page = app.get("/admin/urls/new").await.text;
     assert!(new_page.contains("创建短链"));
     assert!(new_page.contains("value=\"2\""), "中转层数默认 2");
+}
+
+#[tokio::test]
+async fn url_list_folds_extra_categories_and_shows_every_override_state() {
+    let app = App::new("url-list-icons").await;
+    app.add_domain("entry.com", "entry", Some("go")).await;
+    let mut categories = Vec::new();
+    for name in ["甲", "乙", "丙"] {
+        categories.push(
+            app.post("/admin/api/categories", json!({ "name": name }))
+                .await
+                .json()["id"]
+                .as_i64()
+                .unwrap(),
+        );
+    }
+    app.post(
+        "/admin/api/urls",
+        json!({
+            "name": "一条名字很长很长很长很长很长很长的短链",
+            "link": "https://target.example/very/long/path?with=query&and=more",
+            "entry_domain": "go.entry.com",
+            "note": "这是一条很长很长很长的备注，列表里只占一行并省略",
+            "transit_layers": 0,
+            "exit_mode": "direct",
+            "transit_page_override": "off",
+            "exit_page_override": "on",
+            "categories": categories,
+        }),
+    )
+    .await;
+
+    let list = app.get("/admin/urls").await.text;
+    assert!(list.contains("+1"), "第三个分类折成 +1");
+    // 分类按名称排序，+N 的 tooltip 里列出全部三个
+    let all_title = list
+        .split("title=\"全部分类：")
+        .nth(1)
+        .expect("+N 要有全部类别的 tooltip")
+        .split('"')
+        .next()
+        .unwrap();
+    for name in ["甲", "乙", "丙"] {
+        assert!(all_title.contains(name), "tooltip 里缺少分类「{}」", name);
+    }
+    assert!(list.contains("中转页：强制关"));
+    assert!(list.contains("出口页：强制开"));
+    assert!(list.contains("chain-toggle is-off"));
+    assert!(list.contains("chain-toggle is-on"));
+    assert!(list.contains("chain-layers is-zero"), "0 层用灰色图标");
+    assert!(
+        list.contains("不会出现横向滑条") || list.contains("urls-table"),
+        "列表用固定布局的表格"
+    );
 }
 
 #[tokio::test]
@@ -1983,9 +2049,25 @@ async fn short_link_list_has_a_people_today_and_last_7_days_column() {
     let (app, _, _, _) = app_with_visits("stats-urls-column").await;
     let page = app.get("/admin/urls").await.text;
     assert!(page.contains("今日真人 / 近 7 天真人"));
-    assert!(page.contains(">3 / 3<"), "示例站应是 3 / 3");
-    assert!(page.contains(">1 / 1<"), "代码仓库应是 1 / 1");
-    assert!(page.contains(">0 / 0<"), "没人看应是 0 / 0");
+    // 每个数字单独成格，等宽对齐；今日和近 7 天各断言一次
+    for (today, week) in [(3, 3), (1, 1), (0, 0)] {
+        assert!(
+            page.contains(&format!(
+                "<span class=\"people-label\">今日</span><span class=\"people-num\">{}</span>",
+                today
+            )),
+            "今日真人应是 {}",
+            today
+        );
+        assert!(
+            page.contains(&format!(
+                "<span class=\"people-label\">近 7 天</span><span class=\"people-num\">{}</span>",
+                week
+            )),
+            "近 7 天真人应是 {}",
+            week
+        );
+    }
 }
 
 #[tokio::test]
@@ -2586,9 +2668,10 @@ fn native_dialog_calls(text: &str) -> Vec<String> {
             }
             let before = &code[..at];
             let before = before.strip_suffix("window.").unwrap_or(before);
-            let word_start = before.chars().next_back().map_or(true, |c| {
-                !(c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
-            });
+            let word_start = before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '.'));
             if word_start {
                 let line = code[..at].matches('\n').count() + 1;
                 found.push(format!("第 {} 行的 {}(", line, name));
