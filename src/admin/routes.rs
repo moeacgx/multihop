@@ -7,7 +7,9 @@ use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
 
 use super::handlers::{self, AppState};
-use super::{api_urls, key_api, pages, plugin_api, plugins, stats, stats_api, update_api};
+use super::{
+    api_urls, api_v1, key_api, mcp_http, pages, plugin_api, plugins, stats, stats_api, update_api,
+};
 
 pub fn create_admin_router(state: AppState) -> Router {
     // Create session store
@@ -157,7 +159,23 @@ pub fn create_admin_router(state: AppState) -> Router {
         )
         .route("/admin/api/keys/:id", delete(key_api::delete_key))
         .route("/admin/api/keys/:id/disabled", put(key_api::set_disabled))
-        // Public API: API keys only, no admin session
+        // Call log of the public API and the remote MCP (metadata only)
+        .route("/admin/api/calls", get(key_api::list_calls))
+        // Built-in update (checks GitHub only when asked)
+        .route("/admin/api/update/check", get(update_api::check_update))
+        .route("/admin/api/update/apply", post(update_api::apply_update))
+        .with_state(state.clone())
+        .merge(api_v1_router(state.clone()))
+        .merge(mcp_router(state))
+        .layer(session_layer)
+        .layer(TraceLayer::new_for_http())
+}
+
+/// The routes of `/api/v1`, behind the gate: the key check, the request-id replay rule and the
+/// call log. The remote MCP makes its tool calls through this same router.
+pub(super) fn api_v1_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/v1/context", get(api_urls::context))
         .route(
             "/api/v1/urls",
             get(api_urls::list_urls).post(api_urls::create_url),
@@ -172,10 +190,16 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/api/v1/urls/:id/stats", get(api_urls::url_stats))
         .route("/api/v1/domains", get(api_urls::list_domains))
         .route("/api/v1/*rest", axum::routing::any(api_urls::unknown))
-        // Built-in update (checks GitHub only when asked)
-        .route("/admin/api/update/check", get(update_api::check_update))
-        .route("/admin/api/update/apply", post(update_api::apply_update))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            api_v1::gate,
+        ))
         .with_state(state)
-        .layer(session_layer)
-        .layer(TraceLayer::new_for_http())
+}
+
+/// `POST /mcp`: the remote MCP server (Streamable HTTP)
+pub(super) fn mcp_router(state: AppState) -> Router {
+    Router::new()
+        .route("/mcp", post(mcp_http::post).get(mcp_http::not_allowed))
+        .with_state(state)
 }

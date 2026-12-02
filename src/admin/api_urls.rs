@@ -84,10 +84,11 @@ pub struct ListQuery {
 }
 
 pub async fn list_urls(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(crate::mcp::tools::READ_URLS)?;
     let public = state.public.clone();
     let items = state
         .with_core(move |core| build_url_views(core.storage(), &public, query.category))
@@ -96,10 +97,11 @@ pub async fn list_urls(
 }
 
 pub async fn create_url(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     ApiBody(body): ApiBody<UrlBody>,
 ) -> Result<(StatusCode, Json<UrlView>), ApiError> {
+    caller.require(crate::mcp::tools::WRITE_URLS)?;
     let public = state.public.clone();
     let req = body.for_create();
     let view = state
@@ -109,10 +111,11 @@ pub async fn create_url(
 }
 
 pub async fn get_url(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Path(raw): Path<String>,
 ) -> Result<Json<UrlView>, ApiError> {
+    caller.require(crate::mcp::tools::READ_URLS)?;
     let id = parse_id(&raw)?;
     let public = state.public.clone();
     let view = state
@@ -122,11 +125,12 @@ pub async fn get_url(
 }
 
 pub async fn patch_url(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Path(raw): Path<String>,
     ApiBody(body): ApiBody<UrlBody>,
 ) -> Result<Json<UrlView>, ApiError> {
+    caller.require(crate::mcp::tools::WRITE_URLS)?;
     let id = parse_id(&raw)?;
     let public = state.public.clone();
     let view = state
@@ -147,11 +151,12 @@ pub struct RotateBody {
 /// Point the link at a new target. The number and the short code stay; the old target comes
 /// back as `previous_link`.
 pub async fn rotate_url(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Path(raw): Path<String>,
     ApiBody(body): ApiBody<RotateBody>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(crate::mcp::tools::WRITE_URLS)?;
     let id = parse_id(&raw)?;
     let public = state.public.clone();
     let (view, previous) = state
@@ -174,10 +179,11 @@ pub async fn rotate_url(
 }
 
 pub async fn delete_url(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Path(raw): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(crate::mcp::tools::WRITE_URLS)?;
     let id = parse_id(&raw)?;
     state
         .with_core(move |core| Ok(core.storage_mut().delete_url(id)?))
@@ -194,11 +200,12 @@ pub struct StatsQuery {
 /// Visits of one short link per day over the last `days` days (default 7, at most 366),
 /// today included. Days are days of the operator's time zone.
 pub async fn url_stats(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Path(raw): Path<String>,
     Query(query): Query<StatsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(crate::mcp::tools::READ_STATS)?;
     let id = parse_id(&raw)?;
     let days = match query
         .days
@@ -260,10 +267,11 @@ pub struct DomainsQuery {
 }
 
 pub async fn list_domains(
-    _auth: ApiAuth,
+    ApiAuth(caller): ApiAuth,
     State(state): State<AppState>,
     Query(query): Query<DomainsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(crate::mcp::tools::READ_DOMAINS)?;
     let pool = match query.pool.as_deref() {
         None | Some("") => None,
         Some(p) => Some(
@@ -275,4 +283,15 @@ pub async fn list_domains(
         .with_core(move |core| build_domain_views(core.storage(), pool))
         .await?;
     Ok(Json(json!({ "total": items.len(), "items": items })))
+}
+
+/// Who the key is and what it may do. Needs no permission: every valid key may ask. It never
+/// returns the key.
+pub async fn context(ApiAuth(caller): ApiAuth) -> Json<Value> {
+    Json(json!({
+        "key_name": caller.name,
+        "permissions": caller.permissions,
+        "expires_at": caller.expires_at,
+        "version": crate::update::CURRENT_VERSION,
+    }))
 }

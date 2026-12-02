@@ -35,7 +35,13 @@ impl Fake {
 }
 
 impl Backend for Fake {
-    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        _idempotency_key: Option<&str>,
+    ) -> Result<(u16, Value), String> {
         self.calls
             .borrow_mut()
             .push((method.to_string(), path.to_string(), body.cloned()));
@@ -89,6 +95,7 @@ fn the_handshake_lists_eight_tools() {
     assert_eq!(
         names,
         [
+            "multihop_context",
             "list_urls",
             "get_url",
             "create_url",
@@ -113,17 +120,27 @@ fn the_handshake_lists_eight_tools() {
 fn every_tool_is_one_call_to_the_api() {
     let fake = Fake::answering(200, json!({ "id": 12, "short_code": "ab3k" }));
     let made = json!({ "name": "x", "link": "https://a.example", "entry_domain": "go.e.com" });
-    let r = tool(&fake, "create_url", made.clone());
+    let mut asked = made.clone();
+    asked["request_id"] = json!("r-create");
+    let r = tool(&fake, "create_url", asked);
     assert_eq!(r["isError"], false);
     assert!(text(&r).contains("\"id\": 12"));
-    tool(&fake, "update_url", json!({ "id": 12, "note": "n" }));
+    tool(
+        &fake,
+        "update_url",
+        json!({ "id": 12, "note": "n", "request_id": "r-update" }),
+    );
     tool(
         &fake,
         "rotate_url",
-        json!({ "id": "#12", "link": "https://b.example" }),
+        json!({ "id": "#12", "link": "https://b.example", "request_id": "r-rotate" }),
     );
     tool(&fake, "get_url", json!({ "id": 12 }));
-    tool(&fake, "delete_url", json!({ "id": 12 }));
+    tool(
+        &fake,
+        "delete_url",
+        json!({ "id": 12, "request_id": "r-delete" }),
+    );
     tool(&fake, "get_url_stats", json!({ "id": 12, "days": 3 }));
     tool(&fake, "list_domains", json!({ "pool": "entry" }));
     tool(&fake, "list_urls", json!({}));

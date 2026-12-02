@@ -38,6 +38,7 @@ struct App {
 }
 
 mod api_tests;
+mod mcp_tests;
 mod update_tests;
 
 impl Drop for App {
@@ -2586,9 +2587,10 @@ fn native_dialog_calls(text: &str) -> Vec<String> {
             }
             let before = &code[..at];
             let before = before.strip_suffix("window.").unwrap_or(before);
-            let word_start = before.chars().next_back().map_or(true, |c| {
-                !(c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
-            });
+            let word_start = before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '.'));
             if word_start {
                 let line = code[..at].matches('\n').count() + 1;
                 found.push(format!("第 {} 行的 {}(", line, name));

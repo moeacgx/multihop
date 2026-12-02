@@ -50,7 +50,7 @@ const MENU: [(&str, &str, &str, &str); 10] = [
         "Cloudflare",
         "brand-cloudflare",
     ),
-    ("integrations", "/admin/integrations", "接口与 MCP", "key"),
+    ("integrations", "/admin/integrations", "MCP 管理", "key"),
 ];
 
 /// The page frame: white sidebar + content

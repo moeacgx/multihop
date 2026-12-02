@@ -296,10 +296,78 @@ pub async fn url_edit(
     .await
 }
 
-pub async fn integrations(State(state): State<AppState>, session: Session) -> Response {
-    render_page(&state, &session, "integrations", "接口与 MCP", |core| {
-        Ok(api_templates::api_keys_body(
+/// Split a `Host` header into the host name and its port. `[::1]:3900` keeps its brackets.
+fn split_host(raw: &str) -> (String, Option<u16>) {
+    if raw.starts_with('[') {
+        if let Some(end) = raw.find(']') {
+            let host = &raw[..=end];
+            let port = raw[end + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse().ok());
+            return (host.to_string(), port);
+        }
+    }
+    match raw.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => match port.parse() {
+            Ok(p) => (host.to_string(), Some(p)),
+            Err(_) => (raw.to_string(), None),
+        },
+        _ => (raw.to_string(), None),
+    }
+}
+
+/// The address this site is reached at, as the page should show it: the request's `Host` and
+/// protocol, with `MULTIHOP_PUBLIC_SCHEME` / `MULTIHOP_PUBLIC_PORT` winning when set (the same
+/// settings the jump flow writes its links with).
+fn public_origin(headers: &axum::http::HeaderMap) -> String {
+    let raw = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| !h.is_empty());
+    let (host, host_port) = match raw {
+        Some(h) => split_host(h),
+        None => ("localhost".to_string(), None),
+    };
+    let forwarded = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    let scheme = match std::env::var("MULTIHOP_PUBLIC_SCHEME") {
+        Ok(v) if v.eq_ignore_ascii_case("http") => "http".to_string(),
+        // empty, https, or an invalid value: https, as `PublicConfig::from_env` decides
+        Ok(_) => "https".to_string(),
+        Err(_) => match forwarded.as_deref() {
+            Some("http") => "http".to_string(),
+            Some("https") => "https".to_string(),
+            _ if host.contains("localhost") || host.contains("127.0.0.1") || host == "[::1]" => {
+                "http".to_string()
+            }
+            _ => "https".to_string(),
+        },
+    };
+    let port = std::env::var("MULTIHOP_PUBLIC_PORT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .and_then(|v| v.parse::<u16>().ok())
+        .or(host_port);
+    match port {
+        Some(p) => format!("{}://{}:{}", scheme, host, p),
+        None => format!("{}://{}", scheme, host),
+    }
+}
+
+pub async fn integrations(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    session: Session,
+) -> Response {
+    let origin = public_origin(&headers);
+    render_page(&state, &session, "integrations", "MCP 管理", move |core| {
+        Ok(api_templates::page_body(
             &core.storage().list_api_keys()?,
+            &origin,
         ))
     })
     .await

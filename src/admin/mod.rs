@@ -5,6 +5,7 @@ mod auth;
 mod dashboard_templates;
 pub mod handlers;
 mod key_api;
+mod mcp_http;
 mod pages;
 mod plugin_api;
 mod plugin_templates;
