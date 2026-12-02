@@ -1,5 +1,6 @@
 mod admin;
 mod core;
+mod mcp;
 mod page;
 mod plugins;
 mod runtime;
@@ -28,6 +29,10 @@ fn main() {
         update::Command::Invalid(message) => {
             eprintln!("{}", message);
             std::process::exit(2);
+        }
+        update::Command::Mcp { url, token } => {
+            // stdio and blocking HTTP: also outside the async runtime
+            std::process::exit(mcp::run(&url, &token));
         }
         update::Command::Update(options) => {
             // not inside the async runtime: the update uses blocking HTTP

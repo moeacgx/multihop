@@ -115,6 +115,7 @@ pub fn initialize_schema(conn: &Connection) -> SqlResult<()> {
     super::visits::init_tables(conn)?;
     migrate_cloudflare_metadata(conn)?;
     super::admin_ext::init_tables(conn)?;
+    super::api_keys::init_tables(conn)?;
     init_plugin_tables(conn)?;
 
     Ok(())

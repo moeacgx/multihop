@@ -7,7 +7,7 @@ use tower_http::trace::TraceLayer;
 use tower_sessions::{Expiry, MemoryStore, SessionManagerLayer};
 
 use super::handlers::{self, AppState};
-use super::{pages, plugin_api, plugins, stats, stats_api, update_api};
+use super::{api_urls, key_api, pages, plugin_api, plugins, stats, stats_api, update_api};
 
 pub fn create_admin_router(state: AppState) -> Router {
     // Create session store
@@ -51,6 +51,7 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/admin/switches", get(pages::switches))
         .route("/admin/monitor", get(pages::monitor))
         .route("/admin/cloudflare", get(pages::cloudflare))
+        .route("/admin/integrations", get(pages::integrations))
         // Domain pools
         .route(
             "/admin/api/domains",
@@ -149,6 +150,28 @@ pub fn create_admin_router(state: AppState) -> Router {
         .route("/admin/api/stats/daily", get(stats_api::get_daily))
         .route("/admin/api/stats/detail", get(stats_api::get_detail))
         .route("/admin/api/stats/visitors", get(stats_api::get_visitors))
+        // API keys (managed by the logged-in admin)
+        .route(
+            "/admin/api/keys",
+            get(key_api::list_keys).post(key_api::create_key),
+        )
+        .route("/admin/api/keys/:id", delete(key_api::delete_key))
+        .route("/admin/api/keys/:id/disabled", put(key_api::set_disabled))
+        // Public API: API keys only, no admin session
+        .route(
+            "/api/v1/urls",
+            get(api_urls::list_urls).post(api_urls::create_url),
+        )
+        .route(
+            "/api/v1/urls/:id",
+            get(api_urls::get_url)
+                .patch(api_urls::patch_url)
+                .delete(api_urls::delete_url),
+        )
+        .route("/api/v1/urls/:id/rotate", post(api_urls::rotate_url))
+        .route("/api/v1/urls/:id/stats", get(api_urls::url_stats))
+        .route("/api/v1/domains", get(api_urls::list_domains))
+        .route("/api/v1/*rest", axum::routing::any(api_urls::unknown))
         // Built-in update (checks GitHub only when asked)
         .route("/admin/api/update/check", get(update_api::check_update))
         .route("/admin/api/update/apply", post(update_api::apply_update))

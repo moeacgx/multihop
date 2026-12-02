@@ -132,6 +132,14 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 插件页（`/admin/cloudflare`、`/admin/monitor`）的设置表单收在一张默认折叠的卡片里（`src/admin/plugin_templates.rs` 的 `settings_card`），通用的折叠脚本在 `admin.js` 里：带 `data-collapse` 的区块，状态存在 localStorage 的 `multihop:collapsed:<键名>`（1 收起，0 展开），页面上的 `data-open` 是没有记录时的默认值。缺配置或已停用时，折叠的标题行带醒目的徽标和提示，页面上方先放域名状态和检测结果。
 
+## 对外 API 和 MCP
+
+`/api/v1` 挂在后台同一个监听上（`src/admin/routes.rs`），只认 API 密钥，不认后台会话。密钥放 `Authorization: Bearer <密钥>` 或 `X-API-Key`。接口：`GET`、`POST /api/v1/urls`；`GET`、`PATCH`、`DELETE /api/v1/urls/{id}`；`POST /api/v1/urls/{id}/rotate`（body 里放 `link`，编号和短码不变，返回 `previous_link`）；`GET /api/v1/urls/{id}/stats?days=7`（1 到 366，默认 7）；`GET /api/v1/domains`。每个网址对象都带 `id`，就是 `urls.id`：自增，删除后不补号，和短码并存。错误统一 `{error:{code,message}}`：401 `unauthorized`、404 `not_found`、422 `invalid`、400 `bad_json`。创建和修改走后台同一组函数（`handlers.rs` 的 `create_url_view`、`update_url_view`），规则只有一套；PATCH 是局部更新，没带的字段保持原值。
+
+密钥存在 `api_keys` 表（`src/storage/api_keys.rs`）：编号、名称、前缀、SHA-256 哈希、创建时间、最近使用时间、是否禁用。格式是 `mh_` 加 32 位随机字符，库里只存哈希，明文只在创建那一次的返回里出现，列表、页面、日志和错误信息里都没有。禁用或删除的密钥立刻被拒。后台菜单页「接口与 MCP」（`/admin/integrations`）管理密钥，接口在 `/admin/api/keys`，要登录；页内给出 curl 示例和 MCP 配置片段。
+
+`multihop mcp --url <后台地址> --token <密钥>`（也读环境变量 `MULTIHOP_API_URL`、`MULTIHOP_API_TOKEN`）启动一个 stdio MCP 服务（`src/mcp/`），按行读写 JSON-RPC，实现 `initialize`、`notifications/initialized`、`tools/list`、`tools/call`、`ping`。八个工具 `list_urls`、`get_url`、`create_url`、`update_url`、`rotate_url`、`delete_url`、`get_url_stats`、`list_domains` 都只是对 `/api/v1` 的一次 HTTP 调用，MCP 里没有自己的存储和规则。标准输出只写协议，日志写标准错误；失败返回 `isError: true` 和中文原因。这个子命令在 `main.rs` 里和 `update` 一样，在异步运行时之外运行。
+
 ## 版本和程序更新
 
 版本号只在 `Cargo.toml` 的 `version` 里写一次，程序用 `env!("CARGO_PKG_VERSION")` 读（`src/update/mod.rs` 的 `CURRENT_VERSION`），`--version`、后台页头和更新比较都用它。命令行入口在 `src/main.rs` 开头：先解析参数（`src/update/cli.rs`），`--version`、`--help`、`update` 在这里处理完就退出，其余才启动服务。`update` 用阻塞的网络请求，所以在异步运行时之外运行。
@@ -186,7 +194,7 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 改动走独立的 JSON 接口，和只读的页面分开。新添加的根域名先是没入池，保存域名时不调用 Cloudflare，也不跑跳转引擎。删除域名只删池里的记录。
 
-后台的页面全是中文，访问 `/admin` 直接进入：已登录去数据统计页，没登录去登录页。页面有数据统计（首页）、域名池、短链、分类、浏览统计、全局开关、插件管理、拨测监测和 Cloudflare。每页页头右上角显示当前账号、版本号和「检查更新」（见「版本和程序更新」），页头左边的标题下面放各页自己的操作（比如数据统计页的日期范围和筛选）。页面是服务端渲染的，改动由页面脚本调用 JSON 接口，脚本和样式编进主程序，不用外部资源。
+后台的页面全是中文，访问 `/admin` 直接进入：已登录去数据统计页，没登录去登录页。页面有数据统计（首页）、域名池、短链、分类、浏览统计、全局开关、插件管理、拨测监测、Cloudflare 和接口与 MCP。每页页头右上角显示当前账号、版本号和「检查更新」（见「版本和程序更新」），页头左边的标题下面放各页自己的操作（比如数据统计页的日期范围和筛选）。页面是服务端渲染的，改动由页面脚本调用 JSON 接口，脚本和样式编进主程序，不用外部资源。
 
 后台和插件定时任务共用 `src/runtime.rs` 里的那一个核心（`Arc<std::sync::Mutex<Core>>`）。后台处理请求时在阻塞线程里拿锁，锁不跨 await；拨测和 Cloudflare 的手动操作用核心的插件宿主里同一份插件实例，不另建。
 

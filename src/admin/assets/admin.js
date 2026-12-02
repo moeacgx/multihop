@@ -336,6 +336,44 @@
       });
     },
 
+    // ----- 接口与 MCP -----
+    'copy-pre': function (el) {
+      var pre = document.getElementById(el.dataset.target);
+      if (!pre) { return; }
+      Promise.resolve(copyText(pre.textContent)).then(function (ok) {
+        if (ok) { toast('已复制'); } else { toast('复制失败，请手动选中复制', 'err'); }
+      });
+    },
+    'copy-key': function () {
+      var input = $('#key-plain');
+      input.select();
+      Promise.resolve(copyText(input.value)).then(function (ok) {
+        if (ok) { toast('密钥已复制，请妥善保存'); } else { toast('复制失败，请手动选中输入框里的密钥复制', 'err'); }
+      });
+    },
+    'toggle-key': function (el) {
+      var row = el.closest('tr');
+      var disable = row.dataset.disabled !== 'true';
+      api('PUT', '/admin/api/keys/' + row.dataset.id + '/disabled', { disabled: disable })
+        .then(function () { flash(disable ? '密钥已禁用，用它的程序会被拒绝' : '密钥已启用'); location.reload(); }, fail);
+    },
+    'delete-key': function (el) {
+      var row = el.closest('tr');
+      askConfirm({
+        title: '删除密钥',
+        icon: '#icon-trash',
+        subject: row.dataset.name,
+        subjectLabel: '密钥',
+        message: '删除后，用这把密钥的程序会立刻无法访问接口，无法恢复。',
+        danger: true,
+        confirmText: '删除'
+      }).then(function (ok) {
+        if (!ok) { return; }
+        return api('DELETE', '/admin/api/keys/' + row.dataset.id)
+          .then(function () { flash('密钥已删除'); location.reload(); }, fail);
+      });
+    },
+
     // ----- 域名池 -----
     'delete-domain': function (el) { deleteDomains([el.closest('tr').dataset.domain], el); },
     'delete-selected': function (el) {
@@ -569,6 +607,39 @@
         location.href = '/admin/urls' + (filter.value ? '?category=' + encodeURIComponent(filter.value) : '');
       });
     }
+  }
+
+  // ---------- 短链页：搜索 ----------
+  // 编号可以写 12 或 #12。#12 只认编号；12 先认编号，也在名称、短码、入口、目标网址里找。
+  function urlMatch(fields, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) { return true; }
+    var byId = /^#\s*(\d+)$/.exec(q);
+    if (byId) { return String(fields.id) === String(Number(byId[1])); }
+    if (/^\d+$/.test(q) && String(fields.id) === String(Number(q))) { return true; }
+    return ['name', 'code', 'entry', 'target'].some(function (key) {
+      return String(fields[key] || '').toLowerCase().indexOf(q) !== -1;
+    });
+  }
+
+  function initUrlSearch() {
+    var input = $('#url-search');
+    if (!input) { return; }
+    var rows = $$('table tbody tr[data-id]');
+    var count = $('#url-count');
+    function apply() {
+      var shown = 0;
+      rows.forEach(function (row) {
+        var ok = urlMatch(row.dataset, input.value);
+        row.hidden = !ok;
+        if (ok) { shown += 1; }
+      });
+      if (count) {
+        count.textContent = (input.value.trim() === '' ? '' : '匹配 ' + shown + ' 条 / ') + '共 ' + rows.length + ' 条';
+      }
+    }
+    input.addEventListener('input', apply);
+    apply();
   }
 
   function initUrlForm() {
@@ -1488,6 +1559,53 @@
     }
   }
 
+  // ---------- 接口与 MCP 页：创建密钥 ----------
+  function initIntegrations() {
+    // 示例里的地址换成当前打开后台用的地址
+    $$('[data-origin]').forEach(function (s) { s.textContent = location.origin; });
+    var Modal = modalClass();
+    var form = $('#key-form');
+    var modalEl = $('#key-modal');
+    var created = $('#key-created-modal');
+    if (!Modal || !form || !modalEl || !created) { return; }
+    var createdModal = new Modal(created);
+    var pendingKey = null;
+    // 明文只在这个弹窗里出现；关掉它就刷新页面，页面上不再留着明文
+    created.addEventListener('hidden.bs.modal', function () {
+      $('#key-plain').value = '';
+      location.reload();
+    });
+    modalEl.addEventListener('shown.bs.modal', function () { $('#key-name').focus(); });
+    modalEl.addEventListener('hidden.bs.modal', function () {
+      form.reset();
+      clearErrors(form);
+      if (pendingKey) {
+        $('#key-plain').value = pendingKey;
+        pendingKey = null;
+        createdModal.show();
+      }
+    });
+    created.addEventListener('shown.bs.modal', function () {
+      var plain = $('#key-plain');
+      plain.focus();
+      plain.select();
+    });
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      clearErrors(form);
+      var name = form.elements.name.value.trim();
+      if (!name) { setError(form.elements.name, '请填写密钥名称'); firstInvalid(form); return; }
+      var button = $('button[type=submit]', form);
+      busy(button, true);
+      api('POST', '/admin/api/keys', { name: name }).then(function (res) {
+        busy(button, false);
+        pendingKey = res.key;
+        var instance = (Modal.getInstance && Modal.getInstance(modalEl)) || new Modal(modalEl);
+        instance.hide();
+      }, function (err) { busy(button, false); fail(err); });
+    });
+  }
+
   // ---------- 启动 ----------
   $$('[data-collapse]').forEach(initCollapse);
   // 从插件管理页点「设置」进来：带 #plugin-settings，直接展开（不改记住的状态）
@@ -1497,11 +1615,12 @@
   }
   var inits = {
     domains: initDomains,
-    urls: initUrls,
+    urls: function () { initUrls(); initUrlSearch(); },
     categories: function () { if ($('#category-form')) { initCategories(); } },
     monitor: initMonitor,
     stats: initStats,
-    dashboard: initDashboard
+    dashboard: initDashboard,
+    integrations: initIntegrations
   };
   if (inits[page]) { inits[page](); }
   if ($('#url-form')) { initUrlForm(); }

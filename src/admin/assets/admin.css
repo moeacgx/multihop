@@ -2453,3 +2453,27 @@ textarea.form-control {
     min-width: 0;
   }
 }
+
+/* ---------- 接口与 MCP 页 ---------- */
+.code-block {
+  margin: 0;
+  padding: 12px 14px;
+  color: #1f2a44;
+  background: #f6f8fb;
+  border: 1px solid #e3e6ee;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+}
+.code-block code {
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+#key-plain {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.02em;
+}

@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use tower_sessions::Session;
 
+use crate::admin::api_templates;
 use crate::admin::dashboard_templates;
 use crate::admin::handlers::{
     build_category_views, build_domain_views, build_url_view, build_url_views, is_authenticated,
@@ -290,6 +291,15 @@ pub async fn url_edit(
             Some(&url),
             &entry_hosts(core)?,
             &build_category_views(core.storage())?,
+        ))
+    })
+    .await
+}
+
+pub async fn integrations(State(state): State<AppState>, session: Session) -> Response {
+    render_page(&state, &session, "integrations", "接口与 MCP", |core| {
+        Ok(api_templates::api_keys_body(
+            &core.storage().list_api_keys()?,
         ))
     })
     .await

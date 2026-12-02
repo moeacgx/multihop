@@ -623,7 +623,7 @@ fn check_entry_domain(storage: &Storage, input: &str) -> Result<String, AdminErr
     Ok(entry_domain)
 }
 
-fn validate_url_request(
+pub(super) fn validate_url_request(
     storage: &Storage,
     id: Option<i64>,
     req: &UrlRequest,
@@ -655,6 +655,48 @@ fn validate_url_request(
     })
 }
 
+/// Validate and create a short link with its categories; shared by the admin and `/api/v1`
+pub(super) fn create_url_view(
+    storage: &mut Storage,
+    public: &PublicConfig,
+    req: &UrlRequest,
+) -> Result<UrlView, AdminError> {
+    let record = validate_url_request(storage, None, req)?;
+    if let Some(ids) = &req.categories {
+        check_categories_exist(storage, ids)?;
+    }
+    // the storage layer issues the short code as part of creating the link
+    let id = storage.create_url(record)?;
+    if let Some(ids) = &req.categories {
+        if let Err(e) = storage.set_url_categories(id, ids) {
+            // do not leave a half-made link behind
+            let _ = storage.delete_url(id);
+            return Err(e.into());
+        }
+    }
+    build_url_view(storage, public, id)
+}
+
+/// Validate and save a changed short link; shared by the admin and `/api/v1`
+pub(super) fn update_url_view(
+    storage: &mut Storage,
+    public: &PublicConfig,
+    id: i64,
+    req: &UrlRequest,
+) -> Result<UrlView, AdminError> {
+    storage.get_url(id)?;
+    let record = validate_url_request(storage, Some(id), req)?;
+    if let Some(ids) = &req.categories {
+        check_categories_exist(storage, ids)?;
+    }
+    // moving to another entry makes the storage layer issue a code under the new one
+    storage.update_url(record)?;
+    if let Some(ids) = &req.categories {
+        storage.set_url_categories(id, ids)?;
+    }
+    build_url_view(storage, public, id)
+}
+
 fn check_categories_exist(storage: &Storage, ids: &[i64]) -> Result<(), AdminError> {
     for id in ids {
         storage.get_category(*id)?;
@@ -669,23 +711,7 @@ pub async fn create_url(
 ) -> Result<Json<serde_json::Value>, AdminError> {
     let public = state.public.clone();
     let created = state
-        .with_core(move |core| {
-            let storage = core.storage_mut();
-            let record = validate_url_request(storage, None, &req)?;
-            if let Some(ids) = &req.categories {
-                check_categories_exist(storage, ids)?;
-            }
-            // the storage layer issues the short code as part of creating the link
-            let id = storage.create_url(record)?;
-            if let Some(ids) = &req.categories {
-                if let Err(e) = storage.set_url_categories(id, ids) {
-                    // do not leave a half-made link behind
-                    let _ = storage.delete_url(id);
-                    return Err(e.into());
-                }
-            }
-            build_url_view(storage, &public, id)
-        })
+        .with_core(move |core| create_url_view(core.storage_mut(), &public, &req))
         .await?;
     Ok(Json(serde_json::json!({
         "id": created.id,
@@ -703,20 +729,7 @@ pub async fn update_url(
 ) -> Result<Json<serde_json::Value>, AdminError> {
     let public = state.public.clone();
     let updated = state
-        .with_core(move |core| {
-            let storage = core.storage_mut();
-            storage.get_url(id)?;
-            let record = validate_url_request(storage, Some(id), &req)?;
-            if let Some(ids) = &req.categories {
-                check_categories_exist(storage, ids)?;
-            }
-            // moving to another entry makes the storage layer issue a code under the new one
-            storage.update_url(record)?;
-            if let Some(ids) = &req.categories {
-                storage.set_url_categories(id, ids)?;
-            }
-            build_url_view(storage, &public, id)
-        })
+        .with_core(move |core| update_url_view(core.storage_mut(), &public, id, &req))
         .await?;
     Ok(Json(serde_json::json!({
         "success": true,
