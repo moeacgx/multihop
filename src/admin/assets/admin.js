@@ -337,6 +337,16 @@
     },
 
     // ----- 接口与 MCP -----
+    'copy-text': function (el) {
+      Promise.resolve(copyText(el.dataset.text)).then(function (ok) {
+        if (ok) { toast('已复制'); } else { toast('复制失败，请手动选中复制', 'err'); }
+      });
+    },
+    'reload-calls': function () { loadCalls(); },
+    'calls-prev': function () {
+      if (callsState.page > 1) { callsState.page -= 1; loadCalls(); }
+    },
+    'calls-next': function () { callsState.page += 1; loadCalls(); },
     'copy-pre': function (el) {
       var pre = document.getElementById(el.dataset.target);
       if (!pre) { return; }
@@ -1560,9 +1570,144 @@
   }
 
   // ---------- 接口与 MCP 页：创建密钥 ----------
+  // ---------- MCP 管理 ----------
+  var MCP_TABS = ['connect', 'tools', 'keys', 'calls'];
+
+  function mcpShowTab(name) {
+    if (MCP_TABS.indexOf(name) < 0) { name = 'connect'; }
+    $$('.mcp-tab').forEach(function (b) {
+      var on = b.dataset.mcpTab === name;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('.mcp-pane').forEach(function (p) { p.hidden = p.dataset.mcpPane !== name; });
+    if (name === 'calls' && !callsState.loaded) { loadCalls(); }
+  }
+
+  var callsState = { page: 1, loaded: false };
+
+  function callsQuery() {
+    var q = ['page=' + callsState.page, 'page_size=20'];
+    var key = $('#calls-key').value;
+    var channel = $('#calls-channel').value;
+    var result = $('#calls-result').value;
+    if (key) { q.push('key_id=' + encodeURIComponent(key)); }
+    if (channel) { q.push('channel=' + encodeURIComponent(channel)); }
+    if (result) { q.push('result=' + encodeURIComponent(result)); }
+    return '/admin/api/calls?' + q.join('&');
+  }
+
+  function fmtWhen(ts) {
+    return new Date(Number(ts) * 1000).toLocaleString('zh-CN', { hour12: false });
+  }
+
+  function cell(text, cls) {
+    var td = document.createElement('td');
+    if (cls) { td.className = cls; }
+    td.textContent = text;
+    return td;
+  }
+
+  function callRow(item) {
+    var tr = document.createElement('tr');
+    tr.dataset.ts = item.at;
+    var time = document.createElement('td');
+    time.className = 'nowrap';
+    var t = document.createElement('time');
+    t.dataset.ts = item.at;
+    t.textContent = fmtWhen(item.at);
+    time.appendChild(t);
+    tr.appendChild(time);
+    tr.appendChild(cell(item.key_name, "nowrap"));
+    var channel = document.createElement('td');
+    var badge = document.createElement('span');
+    badge.className = 'badge ' + (item.channel === 'mcp' ? 'bg-purple-lt' : 'bg-blue-lt');
+    badge.textContent = item.channel === 'mcp' ? 'MCP' : 'API';
+    channel.appendChild(badge);
+    tr.appendChild(channel);
+    var op = document.createElement('td');
+    op.className = 'nowrap';
+    var code = document.createElement('code');
+    code.textContent = item.operation;
+    op.appendChild(code);
+    tr.appendChild(op);
+    tr.appendChild(cell(item.url_id == null ? '—' : '#' + item.url_id));
+    var res = document.createElement('td');
+    var ok = document.createElement('span');
+    ok.className = 'badge ' + (item.ok ? 'bg-green-lt' : 'bg-red-lt');
+    ok.textContent = item.ok ? '成功' : '失败';
+    res.appendChild(ok);
+    if (!item.ok && item.error) {
+      var why = document.createElement('div');
+      why.className = 'sub mt-1';
+      why.textContent = item.error;
+      res.appendChild(why);
+    }
+    tr.appendChild(res);
+    tr.appendChild(cell(item.request_id || '—', 'nowrap'));
+    tr.appendChild(cell(item.duration_ms + ' ms', 'text-end nowrap'));
+    return tr;
+  }
+
+  function loadCalls() {
+    var tbody = $('#calls-rows');
+    if (!tbody) { return; }
+    api('GET', callsQuery()).then(function (res) {
+      callsState.loaded = true;
+      var items = res.items || [];
+      tbody.textContent = '';
+      if (!items.length) {
+        var tr = document.createElement('tr');
+        var td = document.createElement('td');
+        td.colSpan = 8;
+        td.className = 'text-center sub';
+        td.textContent = '这个范围内还没有调用记录';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        items.forEach(function (item) { tbody.appendChild(callRow(item)); });
+      }
+      var pages = Math.max(1, Math.ceil(res.total / res.page_size));
+      $('#calls-pager-text').textContent = '第 ' + res.page + ' / ' + pages + ' 页，共 ' + res.total + ' 条';
+      var prev = $('[data-action="calls-prev"]');
+      var next = $('[data-action="calls-next"]');
+      prev.disabled = res.page <= 1;
+      next.disabled = res.page >= pages;
+    }, fail);
+  }
+
   function initIntegrations() {
-    // 示例里的地址换成当前打开后台用的地址
-    $$('[data-origin]').forEach(function (s) { s.textContent = location.origin; });
+    // 标签页：地址栏 #keys、#calls 等也能直接打开某一页
+    var wanted = (location.hash || '').replace('#', '');
+    mcpShowTab(MCP_TABS.indexOf(wanted) >= 0 ? wanted : 'connect');
+    $$('.mcp-tab').forEach(function (b) {
+      b.addEventListener('click', function () {
+        mcpShowTab(b.dataset.mcpTab);
+        history.replaceState(null, '', '#' + b.dataset.mcpTab);
+      });
+    });
+    document.addEventListener('click', function (e) {
+      var link = e.target.closest ? e.target.closest('[data-mcp-tab-link]') : null;
+      if (!link) { return; }
+      mcpShowTab(link.dataset.mcpTabLink);
+      history.replaceState(null, '', '#' + link.dataset.mcpTabLink);
+    });
+
+    // Cursor / Codex 配置片段的切换
+    $$('.mcp-client-tab').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var name = b.dataset.mcpClient;
+        $$('.mcp-client-tab').forEach(function (x) { x.classList.toggle('active', x === b); });
+        $$('.mcp-client-pane').forEach(function (p) { p.hidden = p.dataset.mcpClientPane !== name; });
+      });
+    });
+
+    // 调用记录的筛选与分页
+    ['calls-key', 'calls-channel', 'calls-result'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) { el.addEventListener('change', function () { callsState.page = 1; loadCalls(); }); }
+    });
+
     var Modal = modalClass();
     var form = $('#key-form');
     var modalEl = $('#key-modal');
@@ -1595,14 +1740,40 @@
       clearErrors(form);
       var name = form.elements.name.value.trim();
       if (!name) { setError(form.elements.name, '请填写密钥名称'); firstInvalid(form); return; }
+      var permissions = $$('input[name="permissions"]:checked', form).map(function (c) { return c.value; });
+      if (!permissions.length) { setError(form.elements.permissions[0], '至少要选一项权限'); return; }
+      var body = { name: name, permissions: permissions };
+      var expires = $('#key-expires').value;
+      if (expires) {
+        var at = Math.floor(new Date(expires).getTime() / 1000);
+        if (!at || at <= Math.floor(Date.now() / 1000)) {
+          setError($('#key-expires'), '过期时间必须晚于现在');
+          return;
+        }
+        body.expires_at = at;
+      }
       var button = $('button[type=submit]', form);
       busy(button, true);
-      api('POST', '/admin/api/keys', { name: name }).then(function (res) {
+      api('POST', '/admin/api/keys', body).then(function (res) {
         busy(button, false);
         pendingKey = res.key;
         var instance = (Modal.getInstance && Modal.getInstance(modalEl)) || new Modal(modalEl);
         instance.hide();
       }, function (err) { busy(button, false); fail(err); });
+    });
+
+    // 「创建 MCP 密钥」按钮和接入步骤里的链接都打开这个弹窗
+    document.addEventListener('click', function (e) {
+      var el = e.target.closest ? e.target.closest('[data-action="new-key"]') : null;
+      if (!el) { return; }
+      e.preventDefault();
+      var link = el.closest('[data-mcp-tab-link]');
+      if (link) {
+        mcpShowTab(link.dataset.mcpTabLink);
+        history.replaceState(null, '', '#' + link.dataset.mcpTabLink);
+      }
+      var instance = (Modal.getInstance && Modal.getInstance(modalEl)) || new Modal(modalEl);
+      instance.show();
     });
   }
 

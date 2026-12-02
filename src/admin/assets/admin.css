@@ -2477,3 +2477,189 @@ textarea.form-control {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: 0.02em;
 }
+
+/* ========== MCP 管理 ========== */
+
+.mcp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--mh-line);
+}
+.mcp-tab {
+  padding: 10px 16px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mh-text-3);
+  font-weight: 600;
+  cursor: pointer;
+}
+.mcp-tab:hover {
+  color: var(--mh-primary);
+}
+.mcp-tab.active {
+  color: var(--mh-primary);
+  border-bottom-color: var(--mh-primary);
+}
+.mcp-pane[hidden] {
+  display: none;
+}
+
+.mcp-connect {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.mcp-connect-left,
+.mcp-connect-right {
+  min-width: 0;
+}
+
+.mcp-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.mcp-step {
+  display: flex;
+  gap: 12px;
+}
+.mcp-step-no {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--mh-primary-tint);
+  color: var(--mh-primary);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 26px;
+  text-align: center;
+}
+.mcp-step-title {
+  margin-bottom: 2px;
+  font-weight: 600;
+  color: var(--mh-text-1, #1f2a44);
+}
+.mcp-step .sub,
+.mcp-connect .sub {
+  margin: 0;
+  color: var(--mh-text-3);
+}
+.mcp-step a,
+.mcp-rules a,
+.mcp-connect .card-header a {
+  color: var(--mh-primary);
+  font-weight: 600;
+}
+
+.mcp-rules {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--mh-text-2, #4a5468);
+}
+.mcp-rules li + li {
+  margin-top: 8px;
+}
+
+.mcp-client-tabs {
+  display: flex;
+  gap: 4px;
+}
+.mcp-client-tab {
+  padding: 6px 14px;
+  border: 1px solid var(--mh-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--mh-text-3);
+  font-weight: 600;
+  cursor: pointer;
+}
+.mcp-client-tab:hover {
+  color: var(--mh-primary);
+  border-color: var(--mh-primary);
+}
+.mcp-client-tab.active {
+  color: var(--mh-primary);
+  border-color: var(--mh-primary);
+  background: var(--mh-primary-tint);
+}
+.mcp-client-pane[hidden] {
+  display: none;
+}
+.mcp-client-pane .code-block {
+  margin: 0;
+}
+
+#key-perms {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#key-perms .form-check {
+  margin: 0;
+}
+#key-perms .form-check code {
+  color: var(--mh-text-3);
+  font-size: 12px;
+}
+
+.calls-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.calls-pager .btn[disabled] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+#calls-rows td .sub {
+  max-width: 360px;
+  color: var(--mh-text-3);
+  word-break: break-word;
+}
+/* 密钥表：权限徽章和操作按钮都不换行，按钮横排 */
+.nowrap-badges,
+.mcp-keys-table td:last-child,
+.mcp-keys-table th:last-child {
+  white-space: nowrap;
+}
+.mcp-keys-table td:last-child .cell-actions {
+  flex-wrap: nowrap;
+}
+.mcp-keys-table .cell-actions .btn {
+  padding: 4px 8px;
+}
+.mcp-tools-table code {
+  white-space: nowrap;
+}
+.mcp-tools-table .params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+@media (max-width: 991.98px) {
+  .mcp-connect {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mcp-tools-table .param-chip {
+  display: inline-block;
+  margin: 0 6px 4px 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f3f5f9;
+  border: 1px solid var(--mh-line);
+}
+.mcp-tools-table .param-chip code {
+  color: #1f2a44;
+  font-size: 12px;
+  white-space: nowrap;
+}

@@ -1,12 +1,57 @@
-//! The eight MCP tools. Each one is a single call to `/api/v1`; nothing is stored or checked
-//! here, so the API stays the one place the rules live. A failure comes back as a result with
-//! `isError: true` and a Chinese message.
+//! The nine MCP tools, shared by the stdio command and the remote `/mcp` endpoint. A tool is
+//! planned here as one call to `/api/v1` (`plan`) and its answer is turned into a tool result
+//! (`outcome`); nothing is stored or checked here, so the API stays the one place the rules and
+//! the permissions live. A failure comes back as a result with `isError: true` and a Chinese
+//! message.
+//!
+//! A write tool must carry a `request_id` (1 to 64 characters). It travels to the API as the
+//! `Idempotency-Key` header, which makes a retry of the same operation harmless.
 
 use serde_json::{json, Map, Value};
 
 use super::Backend;
 
+pub const READ_URLS: &str = "urls:read";
+pub const WRITE_URLS: &str = "urls:write";
+pub const READ_STATS: &str = "stats:read";
+pub const READ_DOMAINS: &str = "domains:read";
+
+/// The permission a tool needs; none for `multihop_context`, which every key may call
+pub fn required_permission(name: &str) -> Option<&'static str> {
+    match name {
+        "list_urls" | "get_url" => Some(READ_URLS),
+        "create_url" | "update_url" | "rotate_url" | "delete_url" => Some(WRITE_URLS),
+        "get_url_stats" => Some(READ_STATS),
+        "list_domains" => Some(READ_DOMAINS),
+        _ => None,
+    }
+}
+
+pub fn is_write(name: &str) -> bool {
+    matches!(
+        name,
+        "create_url" | "update_url" | "rotate_url" | "delete_url"
+    )
+}
+
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    let mut properties = match properties {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    let mut required: Vec<&str> = required.to_vec();
+    if is_write(name) {
+        properties.insert(
+            "request_id".to_string(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "本次操作的唯一编号（1 到 64 个字符）。每个新操作用新的值；只有重试同一个操作时才复用，24 小时内相同参数会直接返回第一次的结果，不会重复执行"
+            }),
+        );
+        required.push("request_id");
+    }
     json!({
         "name": name,
         "description": description,
@@ -31,12 +76,19 @@ fn url_fields() -> Map<String, Value> {
     }
 }
 
+/// Every tool, with its input schema
 pub fn list() -> Vec<Value> {
     let id =
         json!({ "type": "integer", "description": "网址编号（后台列表里的「编号」，不是短码）" });
     let mut update = url_fields();
     update.insert("id".to_string(), id.clone());
     vec![
+        tool(
+            "multihop_context",
+            "返回当前密钥的名称、权限、过期时间和程序版本（不含密钥本身）。接入后先调用它，核对身份和权限。",
+            json!({}),
+            &[],
+        ),
         tool(
             "list_urls",
             "列出所有网址，返回编号(id)、短码、完整短链、名称、入口域名、目标链接等。可按分类筛选。",
@@ -62,7 +114,12 @@ pub fn list() -> Vec<Value> {
             json!({ "id": id, "link": { "type": "string", "description": "新的目标链接" } }),
             &["id", "link"],
         ),
-        tool("delete_url", "按编号删除网址，短链随之失效，不可恢复。", json!({ "id": id }), &["id"]),
+        tool(
+            "delete_url",
+            "按编号删除网址，短链随之失效，不可恢复。",
+            json!({ "id": id }),
+            &["id"],
+        ),
         tool(
             "get_url_stats",
             "查询某个网址最近若干天每天的访问：真人、蜘蛛、独立访客。",
@@ -76,6 +133,17 @@ pub fn list() -> Vec<Value> {
             &[],
         ),
     ]
+}
+
+/// The tools a key with these permissions may call
+pub fn list_for(permissions: &[String]) -> Vec<Value> {
+    list()
+        .into_iter()
+        .filter(|t| {
+            let name = t["name"].as_str().unwrap_or("");
+            required_permission(name).is_none_or(|p| permissions.iter().any(|x| x == p))
+        })
+        .collect()
 }
 
 fn as_int(value: &Value) -> Option<i64> {
@@ -102,6 +170,115 @@ fn optional_int(args: &Map<String, Value>, key: &str) -> Result<Option<i64>, Str
     }
 }
 
+/// The request id of a write tool
+fn request_id(args: &Map<String, Value>) -> Result<String, String> {
+    const HINT: &str = "写入类工具必须带 request_id：1 到 64 个字符的字符串。每个新操作用新的值，只有重试同一个操作时才复用";
+    let Some(Value::String(id)) = args.get("request_id") else {
+        return Err(format!("缺少 request_id。{}", HINT));
+    };
+    let len = id.chars().count();
+    if id.trim().is_empty() || len > 64 {
+        return Err(format!(
+            "request_id 不合法（现在是 {} 个字符）。{}",
+            len, HINT
+        ));
+    }
+    Ok(id.clone())
+}
+
+/// One call to the API
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub method: &'static str,
+    pub path: String,
+    pub body: Option<Value>,
+    /// The `Idempotency-Key` of a write
+    pub idempotency_key: Option<String>,
+}
+
+fn get(path: String) -> Plan {
+    Plan {
+        method: "GET",
+        path,
+        body: None,
+        idempotency_key: None,
+    }
+}
+
+/// What a tool call becomes, or the reason it cannot be made into a call
+pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
+    let empty = Map::new();
+    let args: &Map<String, Value> = match args {
+        Value::Object(map) => map,
+        Value::Null => &empty,
+        _ => return Err("工具参数必须是 JSON 对象".to_string()),
+    };
+    let write = |method: &'static str, path: String, body: Option<Value>| {
+        Ok(Plan {
+            method,
+            path,
+            body,
+            idempotency_key: Some(request_id(args)?),
+        })
+    };
+    // the arguments without the ones that go into the path or the header
+    let body_args = || {
+        let mut body = args.clone();
+        body.remove("id");
+        body.remove("request_id");
+        body
+    };
+    match name {
+        "multihop_context" => Ok(get("/api/v1/context".to_string())),
+        "list_urls" => Ok(get(match optional_int(args, "category")? {
+            Some(c) => format!("/api/v1/urls?category={}", c),
+            None => "/api/v1/urls".to_string(),
+        })),
+        "get_url" => Ok(get(format!("/api/v1/urls/{}", url_id(args)?))),
+        "create_url" => write(
+            "POST",
+            "/api/v1/urls".to_string(),
+            Some(Value::Object(body_args())),
+        ),
+        "update_url" => write(
+            "PATCH",
+            format!("/api/v1/urls/{}", url_id(args)?),
+            Some(Value::Object(body_args())),
+        ),
+        "rotate_url" => {
+            let id = url_id(args)?;
+            let link = args
+                .get("link")
+                .and_then(Value::as_str)
+                .ok_or("缺少参数 link：需要新的目标链接")?;
+            write(
+                "POST",
+                format!("/api/v1/urls/{}/rotate", id),
+                Some(json!({ "link": link })),
+            )
+        }
+        "delete_url" => write("DELETE", format!("/api/v1/urls/{}", url_id(args)?), None),
+        "get_url_stats" => {
+            let id = url_id(args)?;
+            Ok(get(match optional_int(args, "days")? {
+                Some(d) => format!("/api/v1/urls/{}/stats?days={}", id, d),
+                None => format!("/api/v1/urls/{}/stats", id),
+            }))
+        }
+        "list_domains" => match args.get("pool") {
+            None | Some(Value::Null) => Ok(get("/api/v1/domains".to_string())),
+            Some(Value::String(p)) if matches!(p.as_str(), "entry" | "transit" | "exit") => {
+                Ok(get(format!("/api/v1/domains?pool={}", p)))
+            }
+            Some(_) => Err("pool 只能是 entry、transit 或 exit".to_string()),
+        },
+        other => Err(format!(
+            "未知工具「{}」，可用工具：multihop_context、list_urls、get_url、create_url、update_url、rotate_url、delete_url、get_url_stats、list_domains",
+            other
+        )),
+    }
+}
+
 fn api_error(status: u16, data: &Value) -> String {
     let message = data["error"]["message"].as_str();
     let code = data["error"]["code"].as_str().unwrap_or("error");
@@ -111,77 +288,34 @@ fn api_error(status: u16, data: &Value) -> String {
     }
 }
 
-fn run(backend: &dyn Backend, name: &str, args: &Value) -> Result<String, String> {
-    let empty = Map::new();
-    let args: &Map<String, Value> = match args {
-        Value::Object(map) => map,
-        Value::Null => &empty,
-        _ => return Err("工具参数必须是 JSON 对象".to_string()),
-    };
-    let (method, path, body): (&str, String, Option<Value>) = match name {
-        "list_urls" => match optional_int(args, "category")? {
-            Some(c) => ("GET", format!("/api/v1/urls?category={}", c), None),
-            None => ("GET", "/api/v1/urls".to_string(), None),
-        },
-        "get_url" => ("GET", format!("/api/v1/urls/{}", url_id(args)?), None),
-        "create_url" => (
-            "POST",
-            "/api/v1/urls".to_string(),
-            Some(Value::Object(args.clone())),
-        ),
-        "update_url" => {
-            let id = url_id(args)?;
-            let mut body = args.clone();
-            body.remove("id");
-            ("PATCH", format!("/api/v1/urls/{}", id), Some(Value::Object(body)))
-        }
-        "rotate_url" => {
-            let id = url_id(args)?;
-            let link = args
-                .get("link")
-                .and_then(Value::as_str)
-                .ok_or("缺少参数 link：需要新的目标链接")?;
-            (
-                "POST",
-                format!("/api/v1/urls/{}/rotate", id),
-                Some(json!({ "link": link })),
-            )
-        }
-        "delete_url" => ("DELETE", format!("/api/v1/urls/{}", url_id(args)?), None),
-        "get_url_stats" => {
-            let id = url_id(args)?;
-            match optional_int(args, "days")? {
-                Some(d) => ("GET", format!("/api/v1/urls/{}/stats?days={}", id, d), None),
-                None => ("GET", format!("/api/v1/urls/{}/stats", id), None),
-            }
-        }
-        "list_domains" => match args.get("pool") {
-            None | Some(Value::Null) => ("GET", "/api/v1/domains".to_string(), None),
-            Some(Value::String(p)) if matches!(p.as_str(), "entry" | "transit" | "exit") => {
-                ("GET", format!("/api/v1/domains?pool={}", p), None)
-            }
-            Some(_) => return Err("pool 只能是 entry、transit 或 exit".to_string()),
-        },
-        other => {
-            return Err(format!(
-                "未知工具「{}」，可用工具：list_urls、get_url、create_url、update_url、rotate_url、delete_url、get_url_stats、list_domains",
-                other
-            ))
-        }
-    };
-    let (status, data) = backend.call(method, &path, body.as_ref())?;
+/// A failed tool result
+pub fn failure(text: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+}
+
+/// The result of a tool call, from the API's answer: its JSON as text, or `isError` with the reason
+pub fn outcome(status: u16, data: &Value) -> Value {
     if (200..300).contains(&status) {
-        Ok(serde_json::to_string_pretty(&data).unwrap_or_default())
+        let text = serde_json::to_string_pretty(data).unwrap_or_default();
+        json!({ "content": [{ "type": "text", "text": text }], "isError": false })
     } else {
-        Err(api_error(status, &data))
+        failure(&api_error(status, data))
     }
 }
 
-/// The result of a `tools/call`: the API's JSON as text, or `isError` with the reason
+/// The result of a `tools/call` made through a backend (the stdio command)
 pub fn call(backend: &dyn Backend, name: &str, args: &Value) -> Value {
-    let (text, is_error) = match run(backend, name, args) {
-        Ok(text) => (text, false),
-        Err(text) => (text, true),
+    let plan = match plan(name, args) {
+        Ok(plan) => plan,
+        Err(text) => return failure(&text),
     };
-    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+    match backend.call(
+        plan.method,
+        &plan.path,
+        plan.body.as_ref(),
+        plan.idempotency_key.as_deref(),
+    ) {
+        Ok((status, data)) => outcome(status, &data),
+        Err(text) => failure(&text),
+    }
 }

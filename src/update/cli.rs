@@ -46,7 +46,7 @@ update 的选项：
 
 mcp 的选项：
   --url      后台地址，例如 http://127.0.0.1:3000（也可用环境变量 MULTIHOP_API_URL）
-  --token    API 密钥，在后台「接口与 MCP」页创建（也可用环境变量 MULTIHOP_API_TOKEN）
+  --token    API 密钥，在后台「MCP 管理」页创建（也可用环境变量 MULTIHOP_API_TOKEN）
 
 环境变量 MULTIHOP_UPDATE_DISABLE=1 可关闭内置更新。
 服务启动时不会联网检查更新。只有运行 update、后台每天自动检查一次、或在后台点「检查更新」时才访问 GitHub。

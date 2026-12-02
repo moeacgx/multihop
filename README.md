@@ -67,11 +67,19 @@ Release 里只发布 Linux 的包，文件名固定（内置更新按这些名�
 
 后台每个网址有一个编号（短链列表的「编号」列，编辑页标题里的「编号 #id」），对外 API 和 MCP 都用它指这一条网址。
 
-**创建密钥。** 登录后台，打开菜单「接口与 MCP」，点「创建密钥」，填名称（一个程序一把，出问题时可以单独禁用或删除）。密钥以 `mh_` 开头，只在创建后显示一次，请当场复制保存；库里只存哈希，丢了只能删除后重建。
+**创建密钥。** 登录后台，打开菜单「MCP 管理」，在「调用密钥」点「创建 MCP 密钥」，填名称（一个程序一把，出问题时可以单独禁用或删除），勾选这个程序需要的权限，过期时间可以不填（不过期）：
+
+- `urls:read`：查看和列出网址
+- `urls:write`：新增、修改、删除、换链接，要明确勾选才授予
+- `stats:read`：查看访问统计
+- `domains:read`：查看域名池
+
+默认只勾三个读权限，写权限要自己勾。密钥以 `mh_` 开头，只在创建后显示一次，请当场复制保存；库里只存哈希，丢了只能删除后重建。权限对 `/api/v1` 和 `/mcp` 同样生效：没有权限返回 403 `forbidden`，禁用的或已过期的密钥一律 401。这个版本之前创建的密钥自动拥有全部权限且不过期，已发出的密钥继续可用。
 
 **调用 API。** 接口在后台同一个地址的 `/api/v1` 下，只认密钥（`Authorization: Bearer <密钥>` 或 `X-API-Key`），不认后台登录：
 
 ```text
+GET    /api/v1/context               当前密钥的名称、权限、过期时间和版本号
 GET    /api/v1/urls                  列表
 POST   /api/v1/urls                  新增（name、link、entry_domain 必填）
 GET    /api/v1/urls/{id}             查询
@@ -84,13 +92,37 @@ GET    /api/v1/domains               域名池
 
 ```text
 curl -H "Authorization: Bearer mh_你的密钥" http://127.0.0.1:3000/api/v1/urls
-curl -X POST -H "Authorization: Bearer mh_你的密钥" -H "Content-Type: application/json" \
-  -d '{"link":"https://example.com/b"}' http://127.0.0.1:3000/api/v1/urls/12/rotate
+curl -X POST -H "Authorization: Bearer mh_你的密钥" -H "Content-Type: application/json"   -d '{"link":"https://example.com/b"}' http://127.0.0.1:3000/api/v1/urls/12/rotate
 ```
 
-出错时统一返回 `{"error":{"code":"...","message":"..."}}`：401 `unauthorized`、404 `not_found`、422 `invalid`、400 `bad_json`。校验规则和后台表单是同一套。
+出错时统一返回 `{"error":{"code":"...","message":"..."}}`：401 `unauthorized`、403 `forbidden`、404 `not_found`、409 `conflict`、422 `invalid`、400 `bad_json`。校验规则和后台表单是同一套。
 
-**接入 MCP。** `multihop mcp` 是一个 stdio 的 MCP 服务，在运行 AI 助手的那台电脑上启动，工具都通过上面的接口执行：
+写入接口（`POST`、`PATCH`、`DELETE`）可以带 `Idempotency-Key` 请求头（1 到 64 个字符）。同一把密钥、同一个值，24 小时内重复调用且参数相同，直接返回第一次的结果，不会重复执行；参数不同返回 409 `conflict`。
+
+**接入远程 MCP。** 后台同一个地址的 `POST /mcp` 就是 MCP 服务（Streamable HTTP，JSON-RPC），认证和接口一样用密钥。Codex 在 `~/.codex/config.toml` 里加：
+
+```toml
+[mcp_servers.multihop]
+url = "https://你的站点/mcp"
+bearer_token_env_var = "MULTIHOP_MCP_KEY"
+```
+
+Cursor 在 `~/.cursor/mcp.json` 里加：
+
+```json
+{
+  "mcpServers": {
+    "multihop": {
+      "url": "https://你的站点/mcp",
+      "headers": { "Authorization": "Bearer ${env:MULTIHOP_MCP_KEY}" }
+    }
+  }
+}
+```
+
+两种客户端都在环境变量 `MULTIHOP_MCP_KEY` 里放密钥，不写进配置文件，改完重启客户端。工具共九个：`multihop_context`（核对当前身份和权限）、`list_urls`、`get_url`、`create_url`、`update_url`、`rotate_url`、`delete_url`、`get_url_stats`、`list_domains`。`tools/list` 只列出这把密钥有权限的工具。写工具必须带 `request_id`（1 到 64 个字符），规则和 `Idempotency-Key` 一样：只在重试同一个操作时复用。`GET /mcp` 返回 405。
+
+**接入 `multihop mcp`（stdio）。** 也可以在本机启动 stdio 的 MCP 服务，工具和规则与 `/mcp` 相同：
 
 ```json
 {
@@ -103,7 +135,9 @@ curl -X POST -H "Authorization: Bearer mh_你的密钥" -H "Content-Type: applic
 }
 ```
 
-`--url` 和 `--token` 也可以改用环境变量 `MULTIHOP_API_URL`、`MULTIHOP_API_TOKEN`。工具有 `list_urls`、`get_url`、`create_url`、`update_url`、`rotate_url`、`delete_url`、`get_url_stats`、`list_domains`。标准输出只写协议，日志在标准错误。
+`--url` 和 `--token` 也可以改用环境变量 `MULTIHOP_API_URL`、`MULTIHOP_API_TOKEN`。标准输出只写协议，日志在标准错误。
+
+**调用记录。** 「MCP 管理」的「调用记录」按时间列出每次调用：密钥、通道（MCP 或 API）、工具或接口、网址编号、结果和原因、`request_id`、耗时，可以按密钥、通道、结果筛选。只记元数据，不记密钥，也不记完整请求体（链接类参数最多存前 200 个字符）。保留最近 30 天且最多 10000 条，超出自动清理。
 
 ## 文档索引
 
