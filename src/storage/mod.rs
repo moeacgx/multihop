@@ -1,4 +1,5 @@
 mod admin_ext;
+mod api_keys;
 mod schema;
 mod types;
 mod visit_ext;
@@ -6,6 +7,7 @@ mod visits;
 
 pub use crate::plugins::DomainColor;
 pub use admin_ext::MonitorCheck;
+pub use api_keys::ApiKeyRecord;
 pub use types::*;
 pub use visit_ext::{EventFilter, VisitEventRow};
 pub use visits::{Bucket, PeriodStats, VisitKind, VisitRecord};

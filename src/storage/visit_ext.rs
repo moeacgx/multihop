@@ -197,6 +197,47 @@ impl super::Storage {
         Ok(days)
     }
 
+    /// Human, crawler and unique-visitor counts of one short link, per day from `from` to `to`.
+    /// Days without visits are missing; the caller fills them with zeros.
+    pub fn url_daily_counts(
+        &self,
+        url_id: i64,
+        from: &str,
+        to: &str,
+    ) -> StorageResult<HashMap<String, Bucket>> {
+        let mut days: HashMap<String, Bucket> = HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT day, kind, SUM(count) FROM visit_daily
+             WHERE url_id = ?1 AND day >= ?2 AND day <= ?3 GROUP BY day, kind",
+        )?;
+        for row in stmt.query_map((url_id, from, to), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })? {
+            let (day, kind, count) = row?;
+            let bucket = days.entry(day).or_default();
+            if kind == "human" {
+                bucket.human += count;
+            } else {
+                bucket.bot += count;
+            }
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT day, COUNT(DISTINCT visitor) FROM visitor_daily
+             WHERE url_id = ?1 AND day >= ?2 AND day <= ?3 GROUP BY day",
+        )?;
+        for row in stmt.query_map((url_id, from, to), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })? {
+            let (day, visitors) = row?;
+            days.entry(day).or_default().visitors = visitors;
+        }
+        Ok(days)
+    }
+
     /// The all-time totals: every human visit, every crawler visit, and every distinct visitor
     /// hash stored. A visitor hash is made with the day's salt, so this counts a person once per
     /// day over the 31 days visitor rows are kept.

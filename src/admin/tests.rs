@@ -37,6 +37,7 @@ struct App {
     update_source: Arc<FakeSource>,
 }
 
+mod api_tests;
 mod update_tests;
 
 impl Drop for App {

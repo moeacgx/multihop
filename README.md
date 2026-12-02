@@ -9,6 +9,7 @@
 ```text
 multihop                    启动服务（默认）
 multihop update [选项]      从 GitHub Releases 检查并更新到最新版本
+multihop mcp [选项]         启动 MCP 服务（stdio），让 AI 助手通过 /api/v1 管理网址
 multihop --version          打印 multihop 1.0.0（也可用 -V 或 version）
 multihop --help             中文帮助（也可用 -h 或 help）
 ```
@@ -61,6 +62,48 @@ Release 里只发布 Linux 的包，文件名固定（内置更新按这些名�
 服务启动时不会联网检查更新。程序只在这三种情况访问 GitHub：后台页面每天自动检查一次、你点「检查更新」、你运行 `multihop update`。请求里只带一个固定的 User-Agent（`multihop-updater/版本号`）。其他平台（非 Linux x86_64 glibc）会提示「暂不支持在当前平台自动更新，请手动下载」。
 
 环境变量 `MULTIHOP_UPDATE_DISABLE=1`（或 `true`）关闭内置更新：`multihop update` 直接报「内置更新已被禁用」，后台不显示「检查更新」，也不会自动检查，两个更新接口一律拒绝；版本号仍然显示。
+
+## API 与 MCP
+
+后台每个网址有一个编号（短链列表的「编号」列，编辑页标题里的「编号 #id」），对外 API 和 MCP 都用它指这一条网址。
+
+**创建密钥。** 登录后台，打开菜单「接口与 MCP」，点「创建密钥」，填名称（一个程序一把，出问题时可以单独禁用或删除）。密钥以 `mh_` 开头，只在创建后显示一次，请当场复制保存；库里只存哈希，丢了只能删除后重建。
+
+**调用 API。** 接口在后台同一个地址的 `/api/v1` 下，只认密钥（`Authorization: Bearer <密钥>` 或 `X-API-Key`），不认后台登录：
+
+```text
+GET    /api/v1/urls                  列表
+POST   /api/v1/urls                  新增（name、link、entry_domain 必填）
+GET    /api/v1/urls/{id}             查询
+PATCH  /api/v1/urls/{id}             局部修改
+DELETE /api/v1/urls/{id}             删除
+POST   /api/v1/urls/{id}/rotate      换目标链接，body 是 {"link": "..."}，编号和短码不变，返回 previous_link
+GET    /api/v1/urls/{id}/stats       最近几天的访问，?days=7（1 到 366）
+GET    /api/v1/domains               域名池
+```
+
+```text
+curl -H "Authorization: Bearer mh_你的密钥" http://127.0.0.1:3000/api/v1/urls
+curl -X POST -H "Authorization: Bearer mh_你的密钥" -H "Content-Type: application/json" \
+  -d '{"link":"https://example.com/b"}' http://127.0.0.1:3000/api/v1/urls/12/rotate
+```
+
+出错时统一返回 `{"error":{"code":"...","message":"..."}}`：401 `unauthorized`、404 `not_found`、422 `invalid`、400 `bad_json`。校验规则和后台表单是同一套。
+
+**接入 MCP。** `multihop mcp` 是一个 stdio 的 MCP 服务，在运行 AI 助手的那台电脑上启动，工具都通过上面的接口执行：
+
+```json
+{
+  "mcpServers": {
+    "multihop": {
+      "command": "multihop",
+      "args": ["mcp", "--url", "http://127.0.0.1:3000", "--token", "mh_你的密钥"]
+    }
+  }
+}
+```
+
+`--url` 和 `--token` 也可以改用环境变量 `MULTIHOP_API_URL`、`MULTIHOP_API_TOKEN`。工具有 `list_urls`、`get_url`、`create_url`、`update_url`、`rotate_url`、`delete_url`、`get_url_stats`、`list_domains`。标准输出只写协议，日志在标准错误。
 
 ## 文档索引
 

@@ -35,7 +35,7 @@ pub fn esc(input: &str) -> String {
     out
 }
 
-const MENU: [(&str, &str, &str, &str); 9] = [
+const MENU: [(&str, &str, &str, &str); 10] = [
     ("dashboard", "/admin/dashboard", "概览", "layout-dashboard"),
     ("domains", "/admin/domains", "域名池", "world"),
     ("urls", "/admin/urls", "短链", "link"),
@@ -50,6 +50,7 @@ const MENU: [(&str, &str, &str, &str); 9] = [
         "Cloudflare",
         "brand-cloudflare",
     ),
+    ("integrations", "/admin/integrations", "接口与 MCP", "key"),
 ];
 
 /// The page frame: white sidebar + content
@@ -432,7 +433,7 @@ pub fn urls_body(
     }
     let mut html = format!(
         "<div class=\"page-toolbar\"><label class=\"page-toolbar-label\">分类筛选：</label><select id=\"category-filter\" class=\"form-select\" style=\"width:auto;max-width:200px\">{}</select>\
-         <span class=\"page-toolbar-spacer\"></span><span class=\"page-toolbar-sub\">共 {} 条</span>\
+         <input type=\"search\" id=\"url-search\" class=\"form-control\" style=\"width:auto;min-width:340px\" placeholder=\"搜索编号、名称、短码或目标网址\" aria-label=\"搜索短链\" autocomplete=\"off\"><span class=\"page-toolbar-spacer\"></span><span class=\"page-toolbar-sub\" id=\"url-count\">共 {} 条</span>\
          <a class=\"btn btn-primary\" href=\"/admin/urls/new\"><svg class=\"icon\"><use href=\"#icon-plus\"/></svg>新建短链</a></div>",
         options,
         urls.len()
@@ -442,7 +443,7 @@ pub fn urls_body(
         html.push_str("<div class=\"card-body\"><div class=\"empty-state\"><div class=\"empty-state-icon\"><svg class=\"icon\"><use href=\"#icon-link-off\"/></svg></div><div class=\"empty-state-title\">还没有短链</div><div class=\"empty-state-text\">点上面的「新建短链」创建第一条。</div></div></div></div>");
         return html;
     }
-    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>名称</th><th>最终访问地址</th><th class=\"th-people\">今日真人 / 近 7 天真人</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
+    html.push_str("<div class=\"card-body p-0 table-wrap\"><table class=\"table table-hover\"><thead><tr><th>编号</th><th>名称</th><th>最终访问地址</th><th class=\"th-people\">今日真人 / 近 7 天真人</th><th>目标链接</th><th>中转层数</th><th>出口方式</th><th>中转页 / 出口页</th><th>分类</th><th class=\"nowrap\">操作</th></tr></thead><tbody>");
     for u in urls {
         let cats = if u.categories.is_empty() {
             "<span class=\"sub\">未分类</span>".to_string()
@@ -465,10 +466,13 @@ pub fn urls_body(
             .map(|n| format!("<span class=\"sub d-block\">{}</span>", esc(n)))
             .unwrap_or_default();
         html.push_str(&format!(
-            "<tr data-id=\"{id}\" data-name=\"{name_attr}\"><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td class=\"nowrap\">{seen}</td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
+            "<tr data-id=\"{id}\" data-name=\"{name_attr}\" data-code=\"{code_attr}\" data-entry=\"{entry_attr}\" data-target=\"{target_attr}\"><td class=\"nowrap\"><code>#{id}</code></td><td><strong>{name}</strong>{note}</td><td class=\"nowrap\"><code class=\"cell-name\">{short}</code></td><td class=\"nowrap\">{seen}</td><td><a href=\"{link}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"link-external\">{link_short}</a></td><td>{layers}</td><td>{mode}</td><td>{tp} / {ep}</td><td>{cats}</td>\
              <td><div class=\"cell-actions\"><a class=\"btn btn-sm btn-tint\" href=\"/admin/urls/{id}/edit\"><svg class=\"icon\"><use href=\"#icon-edit\"/></svg></a><button type=\"button\" class=\"btn btn-sm btn-tint-danger\" data-action=\"delete-url\"><svg class=\"icon\"><use href=\"#icon-trash\"/></svg></button></div></td></tr>",
             id = u.id,
             name_attr = esc(&u.name),
+            code_attr = esc(u.short_code.as_deref().unwrap_or("")),
+            entry_attr = esc(&u.entry_domain),
+            target_attr = esc(&u.link),
             name = esc(&u.name),
             note = note,
             short = short_link_cell(u),
@@ -578,7 +582,10 @@ pub fn url_form_body(
 </form>
 </div>
 </div>"##,
-        title = if url.is_some() { "编辑短链" } else { "新建短链" },
+        title = match url {
+            Some(u) => format!("编辑短链<span class=\"badge bg-blue-lt ms-2\">编号 #{}</span>", u.id),
+            None => "新建短链".to_string(),
+        },
         id = esc(&id_attr),
         name = esc(&v(|u| u.name.clone())),
         link = esc(&v(|u| u.link.clone())),

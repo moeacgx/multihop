@@ -1,6 +1,10 @@
+mod api_templates;
+mod api_urls;
+mod api_v1;
 mod auth;
 mod dashboard_templates;
 pub mod handlers;
+mod key_api;
 mod pages;
 mod plugin_api;
 mod plugin_templates;

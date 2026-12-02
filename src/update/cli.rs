@@ -21,6 +21,11 @@ pub enum Command {
     Version,
     Help,
     Update(UpdateOptions),
+    /// `multihop mcp`: the stdio MCP server that talks to `/api/v1`
+    Mcp {
+        url: String,
+        token: String,
+    },
     /// A message for the operator, then the exit code 2
     Invalid(String),
 }
@@ -30,6 +35,7 @@ pub const HELP_TEXT: &str = "多跳跳转（multihop）
 用法：
   multihop                    启动服务（默认）
   multihop update [选项]      从 GitHub Releases 检查并更新到最新版本
+  multihop mcp [选项]         启动 MCP 服务（stdio），让 AI 助手通过 /api/v1 管理网址
   multihop --version          打印版本号（也可用 -V 或 version）
   multihop --help             显示这份帮助（也可用 -h 或 help）
 
@@ -37,6 +43,10 @@ update 的选项：
   --check    只检查有没有新版本，不下载
   --yes      不询问，直接更新
   --force    版本相同时也强制更新
+
+mcp 的选项：
+  --url      后台地址，例如 http://127.0.0.1:3000（也可用环境变量 MULTIHOP_API_URL）
+  --token    API 密钥，在后台「接口与 MCP」页创建（也可用环境变量 MULTIHOP_API_TOKEN）
 
 环境变量 MULTIHOP_UPDATE_DISABLE=1 可关闭内置更新。
 服务启动时不会联网检查更新。只有运行 update、后台每天自动检查一次、或在后台点「检查更新」时才访问 GitHub。
@@ -73,10 +83,70 @@ pub fn parse_args(args: &[String]) -> Command {
             }
             Command::Update(options)
         }
+        "mcp" => parse_mcp(&args[1..]),
         other => Command::Invalid(format!(
             "不认识的参数「{}」，运行 multihop --help 查看用法",
             other
         )),
+    }
+}
+
+/// `multihop mcp --url <地址> --token <密钥>`. What the flags leave out is read from
+/// `MULTIHOP_API_URL` and `MULTIHOP_API_TOKEN`. A message about a bad argument never repeats a
+/// value that was given, so a key does not end up in a terminal log.
+fn parse_mcp(args: &[String]) -> Command {
+    let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let mut url = from_env("MULTIHOP_API_URL");
+    let mut token = from_env("MULTIHOP_API_TOKEN");
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg, None),
+        };
+        match flag {
+            "--help" | "-h" => return Command::Help,
+            "--url" | "--token" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        match args.get(i) {
+                            Some(v) => v.clone(),
+                            None => {
+                                return Command::Invalid(format!("{} 后面要跟一个值", flag));
+                            }
+                        }
+                    }
+                };
+                if flag == "--url" {
+                    url = Some(value);
+                } else {
+                    token = Some(value);
+                }
+            }
+            other if other.starts_with("--") => {
+                return Command::Invalid(format!(
+                    "mcp 不认识的参数「{}」，可用：--url、--token",
+                    other
+                ));
+            }
+            _ => {
+                return Command::Invalid("mcp 有多余的参数，可用：--url、--token".to_string());
+            }
+        }
+        i += 1;
+    }
+    match (url, token) {
+        (Some(url), Some(token)) => Command::Mcp { url, token },
+        (None, _) => Command::Invalid(
+            "缺少后台地址：请用 --url 或环境变量 MULTIHOP_API_URL 提供，例如 http://127.0.0.1:3000"
+                .to_string(),
+        ),
+        (_, None) => Command::Invalid(
+            "缺少 API 密钥：请用 --token 或环境变量 MULTIHOP_API_TOKEN 提供".to_string(),
+        ),
     }
 }
 
