@@ -120,16 +120,16 @@ impl App {
         tweak: impl FnOnce(&mut FakeSource, &mut Updater),
     ) -> App {
         let update_dir = std::env::temp_dir().join(format!(
-            "multihop-admin-update-{}-{}",
+            "tiaotiaomao-admin-update-{}-{}",
             std::process::id(),
             name
         ));
         let _ = std::fs::remove_dir_all(&update_dir);
         std::fs::create_dir_all(&update_dir).unwrap();
         let update_exe = update_dir.join(if cfg!(windows) {
-            "multihop.exe"
+            "tiaotiaomao.exe"
         } else {
-            "multihop"
+            "tiaotiaomao"
         });
         std::fs::write(&update_exe, b"OLD PROGRAM").unwrap();
         let mut fake = FakeSource::new("v1.0.1");
@@ -141,7 +141,7 @@ impl App {
         updater.source = update_source.clone();
 
         let certs = std::env::temp_dir().join(format!(
-            "multihop-admin-test-{}-{}",
+            "tiaotiaomao-admin-test-{}-{}",
             std::process::id(),
             name
         ));
@@ -326,7 +326,7 @@ async fn login_page_and_wrong_password_are_chinese() {
     let app = App::logged_out("login");
     let page = app.send(Method::GET, "/admin/login", None, false).await;
     assert_eq!(page.status, StatusCode::OK);
-    for word in ["用户名", "密码", "登录", "多跳跳转", "后台管理"] {
+    for word in ["用户名", "密码", "登录", "跳跳猫", "TiaoTiaoMao"] {
         assert!(page.text.contains(word), "登录页缺少「{}」", word);
     }
 
@@ -1639,7 +1639,7 @@ async fn cloudflare_status_lists_the_variables_but_never_their_secrets() {
         [
             "CLOUDFLARE_API_TOKEN",
             "CLOUDFLARE_ACCOUNT_ID",
-            "MULTIHOP_SOURCE_IP"
+            "TIAOTIAOMAO_SOURCE_IP"
         ]
     );
     // the token and the account ID are never echoed
@@ -2162,7 +2162,7 @@ fn cf_body(_app: &App, token: &str) -> Value {
     json!({ "settings": {
         "CLOUDFLARE_API_TOKEN": token,
         "CLOUDFLARE_ACCOUNT_ID": "acc",
-        "MULTIHOP_SOURCE_IP": "1.2.3.4",
+        "TIAOTIAOMAO_SOURCE_IP": "1.2.3.4",
     }})
 }
 
@@ -2323,10 +2323,10 @@ async fn saved_secrets_are_never_echoed_and_take_effect_without_a_restart() {
 async fn invalid_settings_are_rejected_and_nothing_is_saved() {
     let app = App::with_settings("plugins-invalid").await;
     let bad = [
-        ("MULTIHOP_SOURCE_IP", "abc", "不是合法的"),
-        ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "abc", "整数"),
-        ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "1.5", "整数"),
-        ("MULTIHOP_CLOUDFLARE_SYNC_SECS", "10", "至少 30"),
+        ("TIAOTIAOMAO_SOURCE_IP", "abc", "不是合法的"),
+        ("TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS", "abc", "整数"),
+        ("TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS", "1.5", "整数"),
+        ("TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS", "10", "至少 30"),
     ];
     for (key, value, needle) in bad {
         let reply = app
@@ -2374,7 +2374,7 @@ async fn invalid_settings_are_rejected_and_nothing_is_saved() {
     let ok = app
         .put(
             CF_SETTINGS,
-            json!({ "settings": { "MULTIHOP_SOURCE_IP": "2001:db8::1", "MULTIHOP_CLOUDFLARE_SYNC_SECS": "30" } }),
+            json!({ "settings": { "TIAOTIAOMAO_SOURCE_IP": "2001:db8::1", "TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS": "30" } }),
         )
         .await;
     assert_eq!(ok.status, StatusCode::OK, "{}", ok.text);
@@ -2389,7 +2389,7 @@ async fn an_empty_box_changes_nothing_and_clearing_removes_the_admin_setting() {
     let same = app
         .put(
             CF_SETTINGS,
-            json!({ "settings": { "CLOUDFLARE_API_TOKEN": "", "MULTIHOP_SOURCE_IP": null } }),
+            json!({ "settings": { "CLOUDFLARE_API_TOKEN": "", "TIAOTIAOMAO_SOURCE_IP": null } }),
         )
         .await;
     assert_eq!(same.status, StatusCode::OK, "{}", same.text);
@@ -2400,7 +2400,7 @@ async fn an_empty_box_changes_nothing_and_clearing_removes_the_admin_setting() {
         "已设置（末 4 位 1111）"
     );
     assert_eq!(
-        settings_field(&body, "MULTIHOP_SOURCE_IP")["display"],
+        settings_field(&body, "TIAOTIAOMAO_SOURCE_IP")["display"],
         "1.2.3.4"
     );
     assert_eq!(body["card"]["status"], "ready");
@@ -2869,7 +2869,7 @@ async fn cloudflare_and_plugin_pages_no_longer_mention_a_certificate_directory()
     let page = app.get("/admin/cloudflare").await.text;
     assert!(!page.contains("证书目录") && !page.contains("MULTIHOP_CERT_DIR"));
     assert!(page.contains("灵活模式") && page.contains("80 端口"));
-    assert!(page.contains("MULTIHOP_PORT") && page.contains("没有加密"));
+    assert!(page.contains("TIAOTIAOMAO_PORT") && page.contains("没有加密"));
     assert!(page.contains("灵活（flexible）"));
     let plugins_page = app.get("/admin/plugins").await.text;
     assert!(!plugins_page.contains("证书目录") && !plugins_page.contains("MULTIHOP_CERT_DIR"));
@@ -3161,7 +3161,9 @@ async fn the_status_tables_come_before_the_settings_summary() {
 #[tokio::test]
 async fn the_page_script_keeps_the_fold_state_under_a_prefixed_key() {
     use super::templates::ADMIN_JS;
-    assert!(ADMIN_JS.contains("multihop:collapsed:"));
+    assert!(
+        ADMIN_JS.contains("tiaotiaomao:collapsed:") && ADMIN_JS.contains("multihop:collapsed:")
+    );
     assert!(ADMIN_JS.contains("localStorage"));
     assert!(ADMIN_JS.contains("data-collapse"));
     // the plugin cards open the settings on arrival

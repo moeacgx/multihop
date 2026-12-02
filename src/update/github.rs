@@ -31,7 +31,7 @@ impl GithubSource {
         let client = Client::builder()
             .timeout(Duration::from_secs(300))
             .connect_timeout(Duration::from_secs(15))
-            .user_agent(format!("multihop-updater/{}", CURRENT_VERSION))
+            .user_agent(format!("tiaotiaomao-updater/{}", CURRENT_VERSION))
             .build()
             .map_err(|_| UpdateError::Network("无法初始化网络组件".to_string()))?;
         Ok(self.http.get_or_init(|| client))

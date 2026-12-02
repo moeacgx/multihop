@@ -1,8 +1,8 @@
-//! `multihop mcp`: a stdio MCP server. One JSON-RPC message per line on standard input, one
-//! answer per line on standard output. Standard output carries the protocol and nothing else;
-//! logs go to standard error. Every tool is an HTTP call to `/api/v1`, so the rules and the
-//! permissions are the ones the API enforces. The key is sent in a header and is never written
-//! to any output.
+//! `tiaotiaomao mcp` (old name `multihop mcp`): a stdio MCP server. One JSON-RPC message per
+//! line on standard input, one answer per line on standard output. Standard output carries the
+//! protocol and nothing else; logs go to standard error. Every tool is an HTTP call to
+//! `/api/v1`, so the rules and the permissions are the ones the API enforces. The key is sent in
+//! a header and is never written to any output.
 //!
 //! The protocol (`route`) and the tools (`tools`) are shared with the remote `POST /mcp` of the
 //! admin server (`admin/mcp_http.rs`), which answers the same messages over HTTP.
@@ -45,7 +45,7 @@ impl HttpBackend {
         }
         if token.trim().is_empty() {
             return Err(
-                "缺少 API 密钥，请用 --token 或环境变量 MULTIHOP_API_TOKEN 提供".to_string(),
+                "缺少 API 密钥，请用 --token 或环境变量 TIAOTIAOMAO_API_TOKEN 提供".to_string(),
             );
         }
         let client = reqwest::blocking::Client::builder()
@@ -116,7 +116,7 @@ pub fn route(id: &Value, method: &str, params: &Value, tools: Vec<Value>) -> Ste
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "multihop", "version": crate::update::CURRENT_VERSION },
+                "serverInfo": { "name": "tiaotiaomao", "version": crate::update::CURRENT_VERSION },
             }),
         ),
         "ping" => ok(id, json!({})),
@@ -190,7 +190,7 @@ pub fn run(url: &str, token: &str) -> i32 {
             return 2;
         }
     };
-    eprintln!("multihop mcp 已启动，后台地址：{}", url.trim());
+    eprintln!("tiaotiaomao mcp 已启动，后台地址：{}", url.trim());
     let stdin = std::io::stdin();
     match serve(&backend, stdin.lock(), std::io::stdout().lock()) {
         Ok(()) => 0,

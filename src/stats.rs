@@ -1,7 +1,8 @@
 //! Day arithmetic of the visit statistics. A day is a calendar day in the operator's time zone
-//! (`MULTIHOP_TZ_OFFSET_HOURS`, UTC+8 by default), written `YYYY-MM-DD`. Every period the pages
-//! show (today, yesterday, last 7 days, last 30 days) is worked out here, in one place, from the
-//! same clock reading, so the pages, the API and the writer never disagree about what "today" is.
+//! (`TIAOTIAOMAO_TZ_OFFSET_HOURS`, old name `MULTIHOP_TZ_OFFSET_HOURS`, UTC+8 by default),
+//! written `YYYY-MM-DD`. Every period the pages show (today, yesterday, last 7 days, last 30
+//! days) is worked out here, in one place, from the same clock reading, so the pages, the API
+//! and the writer never disagree about what "today" is.
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,12 +18,13 @@ pub const VISITOR_KEEP_DAYS: i64 = 31;
 /// The time zone of the day boundaries. Read from the environment once.
 pub fn tz_offset_hours() -> i32 {
     static OFFSET: OnceLock<i32> = OnceLock::new();
-    *OFFSET
-        .get_or_init(|| parse_tz_offset(std::env::var("MULTIHOP_TZ_OFFSET_HOURS").ok().as_deref()))
+    *OFFSET.get_or_init(|| {
+        parse_tz_offset(crate::env_compat::var("TIAOTIAOMAO_TZ_OFFSET_HOURS").as_deref())
+    })
 }
 
-/// `MULTIHOP_TZ_OFFSET_HOURS`: whole hours from UTC, -12 to 14. A bad value is reported and the
-/// default is used, so a typo cannot stop the server.
+/// `TIAOTIAOMAO_TZ_OFFSET_HOURS` (old name `MULTIHOP_TZ_OFFSET_HOURS`): whole hours from UTC,
+/// -12 to 14. A bad value is reported and the default is used, so a typo cannot stop the server.
 pub fn parse_tz_offset(raw: Option<&str>) -> i32 {
     match raw.map(str::trim) {
         None | Some("") => DEFAULT_TZ_OFFSET_HOURS,
@@ -30,7 +32,7 @@ pub fn parse_tz_offset(raw: Option<&str>) -> i32 {
             Ok(hours) if (-12..=14).contains(&hours) => hours,
             _ => {
                 tracing::warn!(
-                    "MULTIHOP_TZ_OFFSET_HOURS 的值 {:?} 无效，应为 -12 到 14 的整数，已改用 {}",
+                    "TIAOTIAOMAO_TZ_OFFSET_HOURS 的值 {:?} 无效，应为 -12 到 14 的整数，已改用 {}",
                     text,
                     DEFAULT_TZ_OFFSET_HOURS
                 );

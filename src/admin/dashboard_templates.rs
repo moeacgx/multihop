@@ -289,9 +289,9 @@ pub fn visitor_row_html(row: &VisitorRow) -> String {
 
 fn ip_mode_note(mode: &str) -> String {
     match mode {
-        "完整" => "最近访客记录里的 IP 是完整地址：服务器设置了 MULTIHOP_STORE_IP=full。要改回脱敏，把它删掉或设为 masked 后重启服务。".to_string(),
-        "不记录" => "最近访客记录里不保存 IP：服务器设置了 MULTIHOP_STORE_IP=off。要记录脱敏地址，把它删掉或设为 masked 后重启服务。".to_string(),
-        _ => "最近访客记录里的 IP 是脱敏地址（IPv4 保留前三段、IPv6 保留前三个组，后面换成 *）。要改成完整或完全不记，设环境变量 MULTIHOP_STORE_IP=full 或 off 后重启服务。".to_string(),
+        "完整" => "最近访客记录里的 IP 是完整地址：服务器设置了 TIAOTIAOMAO_STORE_IP=full。要改回脱敏，把它删掉或设为 masked 后重启服务。".to_string(),
+        "不记录" => "最近访客记录里不保存 IP：服务器设置了 TIAOTIAOMAO_STORE_IP=off。要记录脱敏地址，把它删掉或设为 masked 后重启服务。".to_string(),
+        _ => "最近访客记录里的 IP 是脱敏地址（IPv4 保留前三段、IPv6 保留前三个组，后面换成 *）。要改成完整或完全不记，设环境变量 TIAOTIAOMAO_STORE_IP=full 或 off 后重启服务。".to_string(),
     }
 }
 

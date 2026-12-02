@@ -29,8 +29,11 @@ fn record(name: &str, pool: DomainPool, pooled: bool) -> RootDomainRecord {
 }
 
 fn cert_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("multihop-runtime-{}-{}", std::process::id(), name));
+    let dir = std::env::temp_dir().join(format!(
+        "tiaotiaomao-runtime-{}-{}",
+        std::process::id(),
+        name
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -87,7 +90,7 @@ fn cloudflare_is_off_and_names_every_missing_variable() {
     match cloudflare_status(lookup(&[("CLOUDFLARE_API_TOKEN", "t")])) {
         PluginStatus::Disabled(reason) => {
             assert!(reason.contains("CLOUDFLARE_ACCOUNT_ID"));
-            assert!(reason.contains("MULTIHOP_SOURCE_IP"));
+            assert!(reason.contains("TIAOTIAOMAO_SOURCE_IP"));
             assert!(!reason.contains("MULTIHOP_CERT_DIR"));
             assert!(!reason.contains("CLOUDFLARE_API_TOKEN"));
         }
@@ -100,7 +103,7 @@ fn cloudflare_rejects_a_bad_source_ip_and_accepts_a_full_set() {
     let bad = [
         ("CLOUDFLARE_API_TOKEN", "t"),
         ("CLOUDFLARE_ACCOUNT_ID", "a"),
-        ("MULTIHOP_SOURCE_IP", "not-an-ip"),
+        ("TIAOTIAOMAO_SOURCE_IP", "not-an-ip"),
         ("MULTIHOP_CERT_DIR", "/tmp/certs"),
     ];
     match cloudflare_status(lookup(&bad)) {
@@ -110,7 +113,7 @@ fn cloudflare_rejects_a_bad_source_ip_and_accepts_a_full_set() {
     let good = [
         ("CLOUDFLARE_API_TOKEN", "t"),
         ("CLOUDFLARE_ACCOUNT_ID", "a"),
-        ("MULTIHOP_SOURCE_IP", "203.0.113.7"),
+        ("TIAOTIAOMAO_SOURCE_IP", "203.0.113.7"),
         ("MULTIHOP_CERT_DIR", "/tmp/certs"),
     ];
     assert_eq!(cloudflare_status(lookup(&good)), PluginStatus::Enabled);
@@ -342,7 +345,7 @@ fn save_cloudflare_settings(core: &Mutex<Core>, token: &str) {
     for (key, value) in [
         ("CLOUDFLARE_API_TOKEN", token),
         ("CLOUDFLARE_ACCOUNT_ID", "acc"),
-        ("MULTIHOP_SOURCE_IP", "203.0.113.7"),
+        ("TIAOTIAOMAO_SOURCE_IP", "203.0.113.7"),
     ] {
         guard
             .set_plugin_setting("cloudflare", key, Some(value))
@@ -426,7 +429,10 @@ fn clearing_an_admin_setting_falls_back_to_the_environment_variable() {
     let env = vec![
         ("CLOUDFLARE_API_TOKEN".to_string(), "env-token".to_string()),
         ("CLOUDFLARE_ACCOUNT_ID".to_string(), "acc".to_string()),
-        ("MULTIHOP_SOURCE_IP".to_string(), "203.0.113.7".to_string()),
+        (
+            "TIAOTIAOMAO_SOURCE_IP".to_string(),
+            "203.0.113.7".to_string(),
+        ),
     ];
     let mut storage = Storage::in_memory().unwrap();
     storage
@@ -479,7 +485,7 @@ fn clearing_an_admin_setting_falls_back_to_the_environment_variable() {
 #[test]
 fn saved_settings_survive_a_restart_and_are_read_by_the_new_core() {
     let path = std::env::temp_dir().join(format!(
-        "multihop-runtime-{}-settings-restart.db",
+        "tiaotiaomao-runtime-{}-settings-restart.db",
         std::process::id()
     ));
     let _ = std::fs::remove_file(&path);

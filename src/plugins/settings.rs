@@ -68,9 +68,10 @@ pub fn now_secs() -> i64 {
 }
 
 impl PluginSettings {
-    /// Reads the real process environment
+    /// Reads the real process environment. A `MULTIHOP_*` name still works as the old name of
+    /// the matching `TIAOTIAOMAO_*` variable.
     pub fn new() -> Self {
-        Self::with_env(|name| std::env::var(name).ok())
+        Self::with_env(crate::env_compat::var)
     }
 
     /// Reads a custom environment (tests)

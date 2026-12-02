@@ -154,6 +154,34 @@ pub fn init_plugin_tables(conn: &Connection) -> SqlResult<()> {
         [],
     )?;
 
+    migrate_plugin_setting_keys(conn)?;
+
+    Ok(())
+}
+
+/// The program was renamed: plugin setting keys that start with `MULTIHOP_` become
+/// `TIAOTIAOMAO_`. A value saved on the plugin page by a version from before the rename is
+/// carried over, so an operator does not have to fill the form in again.
+///
+/// The new name is the one the form writes. If both names were saved for the same plugin, the
+/// new row is kept and the old one dropped; a row that reaches the update statement with its
+/// new name already taken is ignored by `UPDATE OR IGNORE`, so the cleanup above it is only for
+/// the duplicate case.
+fn migrate_plugin_setting_keys(conn: &Connection) -> SqlResult<()> {
+    const OLD: &str = "MULTIHOP_";
+    const NEW: &str = "TIAOTIAOMAO_";
+    conn.execute(
+        "DELETE FROM plugin_settings
+         WHERE substr(key, 1, 9) = ?1
+           AND EXISTS (SELECT 1 FROM plugin_settings AS new
+                       WHERE new.plugin = plugin_settings.plugin
+                         AND new.key = ?2 || substr(plugin_settings.key, 10))",
+        (OLD, NEW),
+    )?;
+    conn.execute(
+        "UPDATE OR IGNORE plugin_settings SET key = ?2 || substr(key, 10) WHERE substr(key, 1, 9) = ?1",
+        (OLD, NEW),
+    )?;
     Ok(())
 }
 

@@ -67,7 +67,7 @@ Cloudflare 插件写入的 zone ID、`@` 和 `*` 记录 ID、证书状态存在 
 
 入口主机名进入跳转引擎，用短码找到网址。中转主机名和出口主机名是同一次访问里抽出来的后续跳。具体跳法写在 `docs/spec.md`。
 
-DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式：访客到 Cloudflare 是 HTTPS，Cloudflare 用 HTTP 的 80 端口回源，所以源站不需要证书，但服务器的 80 端口要转到本程序（反代，或把 `MULTIHOP_PORT` 设成 80），回源这一段没有加密。自定义前缀和随机前缀都不需要逐条解析。见 `docs/plugins/cloudflare.md`。
+DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式：访客到 Cloudflare 是 HTTPS，Cloudflare 用 HTTP 的 80 端口回源，所以源站不需要证书，但服务器的 80 端口要转到本程序（反代，或把 `TIAOTIAOMAO_PORT` 设成 80），回源这一段没有加密。自定义前缀和随机前缀都不需要逐条解析。见 `docs/plugins/cloudflare.md`。
 
 ## 跳转引擎
 
@@ -104,7 +104,7 @@ DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式�
 
 一次访问在入口这一步就整条规划好：中转和出口的主机名、每一跳是否停留。规划结果按随机令牌放在进程内存里，十分钟后失效，数量有上限。短链里只有入口，每一跳的地址里只有令牌和序号，不带整条链。下一次访问回到入口，重新抽，换新令牌。进程重启后，已经在路上的访问会看到「访问已过期」，重新打开短链即可。
 
-跳转地址的协议和端口由 `MULTIHOP_PUBLIC_SCHEME`（默认 `https`）和 `MULTIHOP_PUBLIC_PORT`（默认不写端口）决定，本地调试用 `http` 和测试端口。
+跳转地址的协议和端口由 `TIAOTIAOMAO_PUBLIC_SCHEME`（默认 `https`）和 `TIAOTIAOMAO_PUBLIC_PORT`（默认不写端口）决定，本地调试用 `http` 和测试端口。
 
 页面都是中文。0.5 秒页面用脚本在 500 毫秒后跳转，同时给出一个可点的链接，脚本不可用时还能手动继续。只跟随和嵌入 `http`、`https` 链接，其他协议的目标链接一律拒绝。每个响应都带 `Cache-Control: no-store`，因为每次访问都要重新抽。
 
@@ -120,9 +120,9 @@ DNS 上的记录和 SSL 模式由 Cloudflare 插件写入。SSL 用灵活模式�
 - `visitor_salt`：每天一个随机盐，每天第一次访问时生成，同时清掉过期的访客记录和盐。
 - `visit_events`：最近访客明细，一次有效访问一行：时间、日期、短链、入口根域名、类型、访客标识、IP、User-Agent（截到 300 个字符）。`at DESC` 和 `day` 两个索引。没有外键，短链删除后行还在，查询时左连接 `urls` 取名称，取不到就标「短链已删除」。保留最近 7 天、最多 5 万行，写入时每 100 次访问清一次，先删过期日期，再删超出条数的最旧行。
 
-日期运算集中在 `src/stats.rs`：时区只在这里读一次（`MULTIHOP_TZ_OFFSET_HOURS`，默认 8），今日、昨天、近 7 天、近 30 天的起止日期和当前小时都在这里算。真人和蜘蛛的判断在 `src/server/bot_detect.rs`，访客标识和客户端 IP 的取法在 `src/server/visitor.rs`。入口前面有 Cloudflare 时取 `CF-Connecting-IP`，没有就取 TCP 对端地址，所以服务用 `into_make_service_with_connect_info` 启动。
+日期运算集中在 `src/stats.rs`：时区只在这里读一次（`TIAOTIAOMAO_TZ_OFFSET_HOURS`，旧名 `MULTIHOP_TZ_OFFSET_HOURS`，默认 8），今日、昨天、近 7 天、近 30 天的起止日期和当前小时都在这里算。真人和蜘蛛的判断在 `src/server/bot_detect.rs`，访客标识和客户端 IP 的取法在 `src/server/visitor.rs`。入口前面有 Cloudflare 时取 `CF-Connecting-IP`，没有就取 TCP 对端地址，所以服务用 `into_make_service_with_connect_info` 启动。
 
-IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHOP_STORE_IP` 决定：`masked`（默认）只留 IPv4 前三段或 IPv6 前三组，`full` 写完整地址，`off` 不写。取值无效时按 `masked` 处理。访客标识不管哪种模式都按真实地址算。设备和系统的解析在 `src/server/ua_info.rs`，只按 User-Agent 关键词匹配。
+IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `TIAOTIAOMAO_STORE_IP`（旧名 `MULTIHOP_STORE_IP`）决定：`masked`（默认）只留 IPv4 前三段或 IPv6 前三组，`full` 写完整地址，`off` 不写。取值无效时按 `masked` 处理。访客标识不管哪种模式都按真实地址算。设备和系统的解析在 `src/server/ua_info.rs`，只按 User-Agent 关键词匹配。
 
 首页的数据统计页 `/admin/dashboard` 由 `src/admin/pages.rs` 组装 `src/admin/dashboard_templates.rs` 的六块内容，数字来自 `src/admin/stats_api.rs` 里同一组函数，页面和接口不会对不上。五个接口都在 `/admin/api/stats/` 下（`overview`、`hourly`、`daily`、`detail`、`visitors`），都要登录，日期按操作者时区解析，范围最多 366 天，非法日期返回中文错误。页面脚本在 `assets/admin.js` 的 `initDashboard`，每 30 秒重新取一次最近的访客页。图表库是 `src/admin/assets/vendor/chartjs/` 的 Chart.js 4.4.7 UMD 构建，经 `/admin/static/chart.js` 从二进制发出，版本和校验和写在同目录的 `VERSION.txt`，运行时不连 CDN。
 
@@ -130,19 +130,19 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 短链表的搜索也在这个脚本里（`initStatsSearch`，匹配函数是 `statsMatch`），全部在浏览器里过滤，不请求接口。按短链接口每行除了 `id`、`name`、`entry_domain`、`short_url`、`categories` 和四个时段的计数，还带 `short_code` 和 `target_url`（目标网址）；页面上每一行把名称、短码、入口地址、目标网址写在 `data-name`、`data-code`、`data-entry`、`data-target` 里，搜索只看这四项。
 
-插件页（`/admin/cloudflare`、`/admin/monitor`）的设置表单收在一张默认折叠的卡片里（`src/admin/plugin_templates.rs` 的 `settings_card`），通用的折叠脚本在 `admin.js` 里：带 `data-collapse` 的区块，状态存在 localStorage 的 `multihop:collapsed:<键名>`（1 收起，0 展开），页面上的 `data-open` 是没有记录时的默认值。缺配置或已停用时，折叠的标题行带醒目的徽标和提示，页面上方先放域名状态和检测结果。
+插件页（`/admin/cloudflare`、`/admin/monitor`）的设置表单收在一张默认折叠的卡片里（`src/admin/plugin_templates.rs` 的 `settings_card`），通用的折叠脚本在 `admin.js` 里：带 `data-collapse` 的区块，状态存在 localStorage 的 `tiaotiaomao:collapsed:<键名>`（1 收起，0 展开；旧键 `multihop:collapsed:` 仍会读），页面上的 `data-open` 是没有记录时的默认值。缺配置或已停用时，折叠的标题行带醒目的徽标和提示，页面上方先放域名状态和检测结果。
 
 ## 对外 API 和 MCP
 
 `/api/v1` 和 `POST /mcp` 挂在后台同一个监听上（`src/admin/routes.rs`），只认 API 密钥，不认后台会话。密钥放 `Authorization: Bearer <密钥>` 或 `X-API-Key`。接口：`GET /api/v1/context`（当前密钥的名称、权限、过期时间和版本号，不含密钥）；`GET`、`POST /api/v1/urls`；`GET`、`PATCH`、`DELETE /api/v1/urls/{id}`；`POST /api/v1/urls/{id}/rotate`（body 里放 `link`，编号和短码不变，返回 `previous_link`）；`GET /api/v1/urls/{id}/stats?days=7`（1 到 366，默认 7）；`GET /api/v1/domains`。每个网址对象都带 `id`，就是 `urls.id`：自增，删除后不补号，和短码并存。错误统一 `{error:{code,message}}`：401 `unauthorized`、403 `forbidden`、404 `not_found`、409 `conflict`、422 `invalid`、400 `bad_json`。创建和修改走后台同一组函数（`handlers.rs` 的 `create_url_view`、`update_url_view`），规则只有一套；PATCH 是局部更新，没带的字段保持原值。
 
-密钥存在 `api_keys` 表（`src/storage/api_keys.rs`）：编号、名称、前缀、SHA-256 哈希、权限、过期时间、创建时间、最近使用时间、是否禁用。格式是 `mh_` 加 32 位随机字符，库里只存哈希，明文只在创建那一次的返回里出现，列表、页面、日志和错误信息里都没有。权限有四项：`urls:read`、`urls:write`、`stats:read`、`domains:read`，逗号分隔存一列；没带写权限的密钥碰写接口返回 403，禁用、过期和删除的密钥一律 401。旧表在启动时迁移：`PRAGMA table_info` 查缺的列，`ALTER TABLE` 补上 `permissions`（默认全部权限）和 `expires_at`，所以升级前发出的密钥继续可用。后台菜单页「MCP 管理」（`/admin/integrations`）有四个标签：MCP 接入、工具参考、调用密钥、调用记录。密钥的增删改在 `/admin/api/keys`，要登录；「MCP 地址」取请求的 `Host` 和协议，设了 `MULTIHOP_PUBLIC_SCHEME`、`MULTIHOP_PUBLIC_PORT` 时以它们为准。
+密钥存在 `api_keys` 表（`src/storage/api_keys.rs`）：编号、名称、前缀、SHA-256 哈希、权限、过期时间、创建时间、最近使用时间、是否禁用。格式是 `mh_` 加 32 位随机字符，库里只存哈希，明文只在创建那一次的返回里出现，列表、页面、日志和错误信息里都没有。权限有四项：`urls:read`、`urls:write`、`stats:read`、`domains:read`，逗号分隔存一列；没带写权限的密钥碰写接口返回 403，禁用、过期和删除的密钥一律 401。旧表在启动时迁移：`PRAGMA table_info` 查缺的列，`ALTER TABLE` 补上 `permissions`（默认全部权限）和 `expires_at`，所以升级前发出的密钥继续可用。后台菜单页「MCP 管理」（`/admin/integrations`）有四个标签：MCP 接入、工具参考、调用密钥、调用记录。密钥的增删改在 `/admin/api/keys`，要登录；「MCP 地址」取请求的 `Host` 和协议，设了 `TIAOTIAOMAO_PUBLIC_SCHEME`、`TIAOTIAOMAO_PUBLIC_PORT` 时以它们为准。
 
 每个 `/api/v1` 请求都先过 `api_v1::gate`（`src/admin/api_v1.rs`）：认密钥得到 `Caller{key_id,name,permissions,expires_at}`，处理函数用 `caller.require(权限)` 检查；带 `Idempotency-Key`（1 到 64 个字符）的写入先查重放表，同一把密钥、同一个值、24 小时内参数相同（method、路径、规范化后的 JSON 的 SHA-256 指纹一样）就返回第一次记下的结果，参数不同返回 409；最后把这次调用写进 `api_calls` 表并截取响应体。并发靠一把全局锁串行化，同一把密钥的同一个 request id 不会同时执行两次。
 
-远程 MCP 是 `POST /mcp`（`src/admin/mcp_http.rs`，Streamable HTTP，一条消息一个 JSON-RPC 请求），`GET /mcp` 返回 405。协议和工单在 `src/mcp/mod.rs` 的 `route`、`src/mcp/tools.rs` 的九个工具里，与 stdio 子命令共用同一份：`multihop_context`、`list_urls`、`get_url`、`create_url`、`update_url`、`rotate_url`、`delete_url`、`get_url_stats`、`list_domains`。`tools/list` 用 `tools::list_for(权限)` 只列这把密钥有权限的工具。工具调用不另走一套规则：`tools::plan` 把它变成一次 `/api/v1` 请求，`mcp_http` 在本进程里对 `api_v1_router` 发起 oneshot，请求扩展里带上 `Caller`、`Channel::Mcp` 和工具名，所以权限、重放和调用记录都是 API 的同一套。写工具必须带 `request_id`（1 到 64 个字符），作为 `Idempotency-Key` 传下去；缺了直接返回 `isError: true` 和中文提示，并记一条失败的调用。
+远程 MCP 是 `POST /mcp`（`src/admin/mcp_http.rs`，Streamable HTTP，一条消息一个 JSON-RPC 请求），`GET /mcp` 返回 405。协议和工单在 `src/mcp/mod.rs` 的 `route`、`src/mcp/tools.rs` 的九个工具里，与 stdio 子命令共用同一份：`tiaotiaomao_context`（旧名 `multihop_context` 仍可调用）、`list_urls`、`get_url`、`create_url`、`update_url`、`rotate_url`、`delete_url`、`get_url_stats`、`list_domains`。`tools/list` 用 `tools::list_for(权限)` 只列这把密钥有权限的工具。工具调用不另走一套规则：`tools::plan` 把它变成一次 `/api/v1` 请求，`mcp_http` 在本进程里对 `api_v1_router` 发起 oneshot，请求扩展里带上 `Caller`、`Channel::Mcp` 和工具名，所以权限、重放和调用记录都是 API 的同一套。写工具必须带 `request_id`（1 到 64 个字符），作为 `Idempotency-Key` 传下去；缺了直接返回 `isError: true` 和中文提示，并记一条失败的调用。
 
-`multihop mcp --url <后台地址> --token <密钥>`（也读环境变量 `MULTIHOP_API_URL`、`MULTIHOP_API_TOKEN`）启动一个 stdio MCP 服务（`src/mcp/`），按行读写 JSON-RPC，实现 `initialize`、`notifications/initialized`、`tools/list`、`tools/call`、`ping`。工具同样是对 `/api/v1` 的一次 HTTP 调用，写工具把 `request_id` 放进 `Idempotency-Key` 头；MCP 里没有自己的存储和规则。标准输出只写协议，日志写标准错误；失败返回 `isError: true` 和中文原因。这个子命令在 `main.rs` 里和 `update` 一样，在异步运行时之外运行。
+`tiaotiaomao mcp --url <后台地址> --token <密钥>`（也读环境变量 `TIAOTIAOMAO_API_URL`、`TIAOTIAOMAO_API_TOKEN`，旧名 `MULTIHOP_API_URL`、`MULTIHOP_API_TOKEN` 仍可用；`multihop mcp` 是保留的旧入口）启动一个 stdio MCP 服务（`src/mcp/`），按行读写 JSON-RPC，实现 `initialize`、`notifications/initialized`、`tools/list`、`tools/call`、`ping`。工具同样是对 `/api/v1` 的一次 HTTP 调用，写工具把 `request_id` 放进 `Idempotency-Key` 头；MCP 里没有自己的存储和规则。标准输出只写协议，日志写标准错误；失败返回 `isError: true` 和中文原因。这个子命令在 `main.rs` 里和 `update` 一样，在异步运行时之外运行。
 
 调用记录在 `api_calls` 表（`src/storage/api_calls.rs`）：时间、密钥编号和名称、通道（`mcp` 或 `api`）、工具或接口、网址编号、成败和原因（截断到 200 字符）、`request_id`、耗时。只记元数据，不记密钥，也不记请求体。保留最近 30 天且最多 10000 条，每 50 次写入清理一次；后台从 `/admin/api/calls` 按密钥、通道、结果筛选分页读取。
 
@@ -152,14 +152,14 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 内置更新在 `src/update/`，网络访问藏在 `ReleaseSource` 后面：真实实现 `GithubSource`（`github.rs`）复用 Cloudflare 插件那套阻塞 `reqwest` 加 rustls，测试用本地假 Release（`testing.rs`），不联网。流程：
 
-1. 请求 `https://api.github.com/repos/moeacgx/multihop/releases/latest`（只带固定的 User-Agent，别的什么都不带），取标签（去掉 `v`）和资产列表。仓库还没有 Release 时 GitHub 回 404，这是「暂时没有可用版本」，不是错误。
+1. 请求 `https://api.github.com/repos/moeacgx/tiaotiaomao/releases/latest`（仓库原名 `moeacgx/multihop`，GitHub 会重定向旧地址；请求只带固定的 User-Agent，别的什么都不带），取标签（去掉 `v`）和资产列表。仓库还没有 Release 时 GitHub 回 404，这是「暂时没有可用版本」，不是错误。
 2. 版本按数字段比较（`version.rs`）：相同或远端更低不更新（`--force` 除外）。查版本不分平台，所有平台都能查。
-3. 按平台选资产：只发布 Linux x86_64（glibc）的 `multihop-linux-x86_64.tar.gz`，只有它能自动更新。Windows 能查到新版本，但选不到资产，报「当前是 Windows，自动更新只支持 Linux，请手动下载替换」；其他平台报「暂不支持在当前平台自动更新，请手动下载」。
+3. 按平台选资产：只发布 Linux x86_64（glibc）的 `tiaotiaomao-linux-x86_64.tar.gz`，只有它能自动更新。新版更新器找不到新名时退回旧名 `multihop-linux-x86_64.tar.gz`；每次发布两个包都产出，包里分别是 `tiaotiaomao` 和 `multihop`，v1.0.0 及更早的版本只认旧名，靠它才能平滑升级。Windows 能查到新版本，但选不到资产，报「当前是 Windows，自动更新只支持 Linux，请手动下载替换」；其他平台报「暂不支持在当前平台自动更新，请手动下载」。
 4. 下载资产和 `SHA256SUMS`，校验 SHA-256，再在内存里解出程序（只按文件名取，不按路径解压，并检查开头的 ELF 标记）。这几步都不写磁盘，所以校验不通过、下载失败、安装包损坏时原程序和目录原样不动。
 5. 替换自身（`install.rs`）：先把新程序写成同目录的 `.new` 文件，写完整了才动原程序。Linux 把原程序复制成 `.old`，再用原子 rename 把 `.new`（已设成可执行）覆盖到原位置。`install.rs` 里还保留 Windows 的替换逻辑（当前 exe 改名为 `.old`、再把 `.new` 改名到原位置，第二步失败就把 `.old` 改回去），目前没有 Windows 安装包，用不到。`.old` 保留，下次更新先删。
 6. 重启只在后台更新时做（命令行更新只换文件，提示用户自己重启，因为命令行进程不是服务进程）。接口先回复，约 1.5 秒后用 `exec` 换成新程序（同样的参数、工作目录和环境变量）。新程序启动不了时，把 `.old` 改回去，旧程序继续运行。新进程启动时先抢端口（`bind_with_retry`，端口被占用时最多等 30 秒），再启动插件定时任务，所以新旧两个进程不会同时跑定时任务。
 
-`MULTIHOP_UPDATE_DISABLE=1`（或 `true`）关闭整个功能：命令报错、后台不显示「检查更新」也不自动检查、两个接口回 403。服务启动时不会联网检查更新。
+`TIAOTIAOMAO_UPDATE_DISABLE=1`（或 `true`，旧名 `MULTIHOP_UPDATE_DISABLE` 仍有效）关闭整个功能：命令报错、后台不显示「检查更新」也不自动检查、两个接口回 403。服务启动时不会联网检查更新。
 
 后台接口：
 
@@ -168,20 +168,20 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 
 两个接口都要登录，没登录回 401。页面入口在页头右上角，挨着「当前账号」：版本号和「检查更新」按钮（`admin.js` 的 `initUpdate`）。有新版本时用页内模态框（`askConfirm`）显示当前版本、新版本、发布时间和更新说明摘要，按钮是「立即更新」和「稍后」；这个平台不能自动更新时不给「立即更新」，改成显示原因和下载地址。确认后调 apply，提示「正在下载并校验…」，成功后提示「正在重启，几秒后自动刷新」，每 2 秒探测一次服务，恢复后自动刷新；失败给中文原因，并说明原程序没有被改动。
 
-触发有两种，都只发生在后台页面里：手动点「检查更新」，任何时候都真的去查，查完刷新时间戳；自动检查在每次打开后台页面时判断一次，上次检查的时间存在浏览器 localStorage 的 `multihop:last-update-check`，满 24 小时才查，不轮询，没有新版本、没有 Release 或出错都不打扰。
+触发有两种，都只发生在后台页面里：手动点「检查更新」，任何时候都真的去查，查完刷新时间戳；自动检查在每次打开后台页面时判断一次，上次检查的时间存在浏览器 localStorage 的 `tiaotiaomao:last-update-check`（旧键 `multihop:last-update-check` 仍会读），满 24 小时才查，不轮询，没有新版本、没有 Release 或出错都不打扰。
 
-发版由 `.github/workflows/release.yml` 完成：推送 `v*` 标签（或手动指定标签）后，在 Linux 上编译、打包成固定名字的资产 `multihop-linux-x86_64.tar.gz`，生成 `SHA256SUMS` 并发布 GitHub Release。标签必须和 `Cargo.toml` 的版本一致。流程见 `README.md`。
+发版由 `.github/workflows/release.yml` 完成：推送 `v*` 标签（或手动指定标签）后，在 Linux 上编译、同时打包成两个资产 `tiaotiaomao-linux-x86_64.tar.gz` 和 `multihop-linux-x86_64.tar.gz`（同一份二进制，后者是给旧版的兼容包），生成列出两个包的 `SHA256SUMS` 并发布 GitHub Release。标签必须和 `Cargo.toml` 的版本一致。流程见 `README.md`。
 
 ## 插件运行时
 
 主程序启动时，`src/runtime.rs` 一定启动两个插件的定时任务。每一轮开始前先读当前的启用状态和配置（后台设置优先，其次环境变量）：插件被后台停用，或缺必要的配置，就跳过这一轮，日志里用中文写明原因。在后台改配置或启停，不用重启，下一轮就生效。配置的保存、校验和密钥不回显的规则见 `docs/plugins/cloudflare.md` 和 `docs/plugins/monitor.md`，管理页是 `/admin/plugins`。
 
-- **拨测监测**：有 `BOCE_API_KEY`（后台设置或环境变量）才运行，没有就跳过这一轮。每隔 `MULTIHOP_MONITOR_INTERVAL_SECS` 秒（默认 3600，最小 60）探测一轮，探测对象是三个池里已入池的根域名，结果经核心写回颜色和原因。没入池的根域名没有 DNS，不探测。探测失败时保持上一次的颜色。不拨调度开关。
-- **Cloudflare**：三个必需项（API 令牌、账号 ID、源站 IP）都有（后台设置或环境变量）才运行，缺任何一项就跳过这一轮。SSL 用灵活模式，不需要源站证书，也就没有证书目录这一项。每隔 `MULTIHOP_CLOUDFLARE_SYNC_SECS` 秒（后台设置或环境变量，默认 600，最小 30）处理一遍池子里还没入池的根域名，走 `docs/plugins/cloudflare.md` 的添加流程。NS 还没切的域名下一轮会再试，切好之后自动入池。上次删除失败、正等着重试删除的域名不会被重新添加。
+- **拨测监测**：有 `BOCE_API_KEY`（后台设置或环境变量）才运行，没有就跳过这一轮。每隔 `TIAOTIAOMAO_MONITOR_INTERVAL_SECS` 秒（旧名 `MULTIHOP_MONITOR_INTERVAL_SECS`，默认 3600，最小 60）探测一轮，探测对象是三个池里已入池的根域名，结果经核心写回颜色和原因。没入池的根域名没有 DNS，不探测。探测失败时保持上一次的颜色。不拨调度开关。
+- **Cloudflare**：三个必需项（API 令牌、账号 ID、源站 IP）都有（后台设置或环境变量）才运行，缺任何一项就跳过这一轮。SSL 用灵活模式，不需要源站证书，也就没有证书目录这一项。每隔 `TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS` 秒（旧名 `MULTIHOP_CLOUDFLARE_SYNC_SECS`，来源为后台设置或环境变量，默认 600，最小 30）处理一遍池子里还没入池的根域名，走 `docs/plugins/cloudflare.md` 的添加流程。NS 还没切的域名下一轮会再试，切好之后自动入池。上次删除失败、正等着重试删除的域名不会被重新添加。
 
 后台、跳转和插件各用自己的 SQLite 连接，指向同一个文件。连接开了 WAL，写入撞上时最多等 5 秒。
 
-服务监听 `MULTIHOP_BIND`（默认 `127.0.0.1`）和 `MULTIHOP_PORT`（默认 3000，旧的 `ADMIN_PORT` 仍然有效）。
+服务监听 `TIAOTIAOMAO_BIND`（默认 `127.0.0.1`）和 `TIAOTIAOMAO_PORT`（默认 3000，更早的 `ADMIN_PORT` 仍然有效）。环境变量现在统一用 `TIAOTIAOMAO_` 前缀，旧的 `MULTIHOP_` 名字由 `src/env_compat.rs` 读作后备，用到旧名时启动日志提示一次改名。默认数据库文件是 `tiaotiaomao.db`，旧版的 `multihop.db` 还在、新文件还没有时继续用旧文件。
 ## 插件宿主
 
 宿主只接纳编译进主程序的插件。第一个插件是域名监测，第二个插件是 Cloudflare。
@@ -209,4 +209,4 @@ IP 写进 `visit_events` 前经过 `src/server/ip_store.rs`，模式由 `MULTIHO
 短链：
 - 创建和编辑时，入口域名必须是入口池里「前缀.根域名」形式的主机名，否则用中文报错，什么都不保存。入口根域名还没入池时可以保存，页面提示它打不开，要等 Cloudflare 接入成功。
 - 短码由存储层在创建时发出，后台接口和表单里都没有填短码的地方。改入口时存储层在新入口下再发一个，旧入口下已经发出的地址继续有效，页面会列出。
-- 创建、列表、详情接口都返回 `short_code` 和 `short_url`。`short_url` 的写法和跳转服务读取的一致：`协议://前缀.入口域名[:端口]/短码`，协议和端口取自 `MULTIHOP_PUBLIC_SCHEME`、`MULTIHOP_PUBLIC_PORT`。短链页面显示这个完整地址，旁边有复制按钮。
+- 创建、列表、详情接口都返回 `short_code` 和 `short_url`。`short_url` 的写法和跳转服务读取的一致：`协议://前缀.入口域名[:端口]/短码`，协议和端口取自 `TIAOTIAOMAO_PUBLIC_SCHEME`、`TIAOTIAOMAO_PUBLIC_PORT`。短链页面显示这个完整地址，旁边有复制按钮。

@@ -1,4 +1,4 @@
-/* 多跳跳转后台页面脚本：Tabler UI 兼容版本，原生 JS，不依赖任何外部资源。 */
+/* 跳跳猫 TiaoTiaoMao 后台页面脚本：Tabler UI 兼容版本，原生 JS，不依赖任何外部资源。 */
 (function () {
   'use strict';
 
@@ -1006,7 +1006,7 @@
 
   function pluginValidateForm(form) {
     clearErrors(form);
-    var gap = form.elements.MULTIHOP_CLOUDFLARE_SYNC_SECS;
+    var gap = form.elements.TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS;
     if (gap && gap.value.trim()) {
       var text = gap.value.trim();
       if (!/^\d+$/.test(text)) { setError(gap, '同步间隔必须是整数（秒）'); }
@@ -1103,10 +1103,16 @@
   }
 
   // ---------- 折叠区块（插件设置、页面说明） ----------
-  // 状态记在浏览器里：multihop:collapsed:<名字>，1 是收起，0 是展开；没有记录就用页面上的默认值
-  var COLLAPSE_PREFIX = 'multihop:collapsed:';
+  // 状态记在浏览器里：tiaotiaomao:collapsed:<名字>，1 是收起，0 是展开；没有记录就用页面上的默认值。
+  // 旧键 multihop:collapsed: 还能读出来，写入一律用新键。
+  var COLLAPSE_PREFIX = 'tiaotiaomao:collapsed:';
+  var COLLAPSE_PREFIX_OLD = 'multihop:collapsed:';
   function collapseStored(key) {
-    try { return window.localStorage.getItem(COLLAPSE_PREFIX + key); } catch (e) { return null; }
+    try {
+      var value = window.localStorage.getItem(COLLAPSE_PREFIX + key);
+      if (value === null) { value = window.localStorage.getItem(COLLAPSE_PREFIX_OLD + key); }
+      return value;
+    } catch (e) { return null; }
   }
   function collapseStore(key, open) {
     try { window.localStorage.setItem(COLLAPSE_PREFIX + key, open ? '0' : '1'); } catch (e) { /* 隐私模式下不记也不影响使用 */ }
@@ -1467,11 +1473,18 @@
   //   自动：每次打开后台页面时判断一次，距上次检查满 24 小时才查（时间戳在 localStorage），
   //         不轮询；没有新版本、没有 Release 或出错都不打扰。
   // 页面和服务启动本身不联网，是后端接口去问 GitHub。
-  var UPDATE_CHECK_KEY = 'multihop:last-update-check';
+  // 旧键 multihop:last-update-check 还能读，新值都写进 tiaotiaomao:last-update-check，
+  // 这样升级的人不会被重新提示一次。
+  var UPDATE_CHECK_KEY = 'tiaotiaomao:last-update-check';
+  var UPDATE_CHECK_KEY_OLD = 'multihop:last-update-check';
   var UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 
   function updateCheckedAt() {
-    try { return Number(localStorage.getItem(UPDATE_CHECK_KEY)) || 0; } catch (e) { return 0; }
+    try {
+      var at = Number(localStorage.getItem(UPDATE_CHECK_KEY)) || 0;
+      if (!at) { at = Number(localStorage.getItem(UPDATE_CHECK_KEY_OLD)) || 0; }
+      return at;
+    } catch (e) { return 0; }
   }
   function markUpdateChecked() {
     try { localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now())); } catch (e) { /* 忽略 */ }
@@ -1479,7 +1492,7 @@
 
   function initUpdate() {
     var btn = $('[data-action="check-update"]');
-    if (!btn) { return; } // MULTIHOP_UPDATE_DISABLE=1 时页面里没有这个按钮，也就不会自动检查
+    if (!btn) { return; } // TIAOTIAOMAO_UPDATE_DISABLE=1（旧名 MULTIHOP_UPDATE_DISABLE）时页面里没有这个按钮，也就不会自动检查
     var label = $('[data-role="label"]', btn);
     function setBusy(on, text) {
       btn.disabled = on;

@@ -37,7 +37,7 @@ pub enum AdminError {
     Auth(String),
     InvalidInput(String),
     Conflict(String),
-    /// The feature is turned off (the built-in update with `MULTIHOP_UPDATE_DISABLE=1`)
+    /// The feature is turned off (the built-in update with `TIAOTIAOMAO_UPDATE_DISABLE=1`)
     Forbidden(String),
     /// A service this program depends on (GitHub) failed or sent something unusable
     Upstream(String),

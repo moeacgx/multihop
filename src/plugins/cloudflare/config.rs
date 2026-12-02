@@ -1,6 +1,7 @@
 //! Cloudflare plugin configuration. It comes from the admin settings or environment variables;
 //! nothing is stored in the repository. Only the API token, the account ID and the origin IP
-//! are required: the SSL mode is flexible, so the origin needs no certificate. An old
+//! are required: the SSL mode is flexible, so the origin needs no certificate. The origin IP is
+//! `TIAOTIAOMAO_SOURCE_IP`, with the old `MULTIHOP_SOURCE_IP` still read. An old
 //! `MULTIHOP_CERT_DIR` is not read and does no harm.
 
 use std::fmt;
@@ -10,7 +11,7 @@ use super::types::CloudflareError;
 
 pub const ENV_API_TOKEN: &str = "CLOUDFLARE_API_TOKEN";
 pub const ENV_ACCOUNT_ID: &str = "CLOUDFLARE_ACCOUNT_ID";
-pub const ENV_SOURCE_IP: &str = "MULTIHOP_SOURCE_IP";
+pub const ENV_SOURCE_IP: &str = "TIAOTIAOMAO_SOURCE_IP";
 
 #[derive(Clone)]
 pub struct CloudflareConfig {
@@ -32,7 +33,7 @@ impl fmt::Debug for CloudflareConfig {
 
 impl CloudflareConfig {
     pub fn from_env() -> Result<Self, CloudflareError> {
-        Self::from_lookup(|name| std::env::var(name).ok())
+        Self::from_lookup(crate::env_compat::var)
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, CloudflareError> {

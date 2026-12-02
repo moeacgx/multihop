@@ -31,22 +31,32 @@ pub use github::GithubSource;
 pub use install::{relaunch, Installed, Strategy};
 pub use version::Version;
 
-/// The repository releases are read from
-pub const LATEST_URL: &str = "https://api.github.com/repos/moeacgx/multihop/releases/latest";
+/// The repository releases are read from. The repository was renamed from `multihop` to
+/// `tiaotiaomao`; GitHub redirects the old address, but the new one is written down here.
+pub const LATEST_URL: &str = "https://api.github.com/repos/moeacgx/tiaotiaomao/releases/latest";
 /// The version of this build, taken from `Cargo.toml`
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Name of the checksum file published with every release
 pub const SUMS_NAME: &str = "SHA256SUMS";
-/// Set to `1` to turn the built-in update off (no command, no admin entry)
-pub const ENV_DISABLE: &str = "MULTIHOP_UPDATE_DISABLE";
+/// Set to `1` to turn the built-in update off (no command, no admin entry). The old name
+/// `MULTIHOP_UPDATE_DISABLE` is still read.
+pub const ENV_DISABLE: &str = "TIAOTIAOMAO_UPDATE_DISABLE";
 
 /// The only package that is published and the only platform that updates itself
-pub const ASSET_LINUX: &str = "multihop-linux-x86_64.tar.gz";
+pub const ASSET_LINUX: &str = "tiaotiaomao-linux-x86_64.tar.gz";
+/// The same package under the pre-rename name. v1.0.0 and older look for exactly this name,
+/// so every release keeps publishing it: an installed copy must still be able to update.
+pub const ASSET_LINUX_LEGACY: &str = "multihop-linux-x86_64.tar.gz";
+
+/// Every package name a release may carry, the current one first
+pub fn asset_names() -> [&'static str; 2] {
+    [ASSET_LINUX, ASSET_LINUX_LEGACY]
+}
 
 /// What can go wrong. The text is what the operator reads.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum UpdateError {
-    #[error("内置更新已被禁用（环境变量 MULTIHOP_UPDATE_DISABLE=1）")]
+    #[error("内置更新已被禁用（环境变量 TIAOTIAOMAO_UPDATE_DISABLE=1）")]
     Disabled,
     #[error("暂时没有可用版本")]
     NoRelease,
@@ -85,7 +95,7 @@ pub fn disabled_by(value: Option<&str>) -> bool {
 }
 
 pub fn disabled_from_env() -> bool {
-    disabled_by(std::env::var(ENV_DISABLE).ok().as_deref())
+    disabled_by(crate::env_compat::var(ENV_DISABLE).as_deref())
 }
 
 /// The asset of a platform. Only Linux (glibc) on x86_64 is published, so only it updates
@@ -291,16 +301,19 @@ impl Updater {
         }
     }
 
-    /// Ask for the latest release and compare it with the running version
+    /// Ask for the latest release and compare it with the running version. The package is
+    /// looked up by the current name first, then by the pre-rename name.
     pub fn check(&self) -> Result<CheckReport, UpdateError> {
         self.ensure_enabled()?;
         let release = self.source.latest()?;
         let current = Version::parse(&self.current)
             .ok_or_else(|| UpdateError::BadRelease("当前程序的版本号无法识别".to_string()))?;
-        let can_apply = match &self.asset {
-            Ok(name) => release.asset(name).is_some(),
-            Err(_) => false,
-        };
+        // a platform that cannot update itself says so first; otherwise the new package name
+        // is looked for, then the pre-rename one
+        let can_apply = self.asset.is_ok()
+            && asset_names()
+                .into_iter()
+                .any(|name| release.asset(name).is_some());
         Ok(CheckReport {
             current: self.current.clone(),
             has_update: release.version > current,
@@ -322,18 +335,30 @@ impl Updater {
     }
 
     /// Download, check and unpack the asset of this platform. Nothing is written to disk.
+    /// The platform decides first (Windows and unknown platforms never install here), then the
+    /// package is taken by the current name, or by the pre-rename name when only that exists.
     pub fn fetch_binary(&self, release: &Release) -> Result<Vec<u8>, UpdateError> {
-        let name = self.asset.clone()?;
+        let preferred = self.asset.clone()?;
+        let name = release
+            .asset(preferred)
+            .map(|_| preferred.to_string())
+            .or_else(|| {
+                asset_names()
+                    .into_iter()
+                    .find(|name| release.asset(name).is_some())
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| UpdateError::AssetMissing(preferred.to_string()))?;
         let asset = release
-            .asset(name)
-            .ok_or_else(|| UpdateError::AssetMissing(name.to_string()))?;
+            .asset(&name)
+            .expect("the name came from this release");
         let sums = release
             .asset(SUMS_NAME)
             .ok_or_else(|| UpdateError::ChecksumMissing(name.to_string()))?;
         let archive = self.source.download(&asset.url)?;
         let sums_text = self.source.download(&sums.url)?;
-        verify_sha256(&archive, &String::from_utf8_lossy(&sums_text), name)?;
-        install::extract_binary(name, &archive)
+        verify_sha256(&archive, &String::from_utf8_lossy(&sums_text), &name)?;
+        install::extract_binary(&name, &archive)
     }
 
     /// Download, check and swap the program file. On any failure the original program is

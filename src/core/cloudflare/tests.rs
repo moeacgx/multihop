@@ -9,8 +9,11 @@ use crate::plugins::{CloudflareConfig, CloudflarePlugin, DnsAndCertStatus, Plugi
 use crate::storage::{DomainPool, RootDomainRecord, Storage};
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("multihop-core-cf-{}-{}", std::process::id(), name));
+    let dir = std::env::temp_dir().join(format!(
+        "tiaotiaomao-core-cf-{}-{}",
+        std::process::id(),
+        name
+    ));
     let _ = fs::remove_dir_all(&dir);
     dir
 }
@@ -186,7 +189,7 @@ fn domain_missing_from_the_pool_list_is_rejected_without_requests() {
 fn delete_works_from_stored_ids_after_a_restart() {
     let dir = temp_dir("restart");
     fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("multihop.db");
+    let db = dir.join("tiaotiaomao.db");
     let certs = dir.join("certs");
     let mock = MockClient::new();
     mock.add_zone("example.com", "active");

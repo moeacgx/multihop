@@ -15,10 +15,12 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use super::{UpdateError, ASSET_LINUX};
+use super::{UpdateError, ASSET_LINUX, ASSET_LINUX_LEGACY};
 
-/// The program inside the archive
-const BIN_LINUX: &str = "multihop";
+/// The program inside the archive, both names: a package built after the rename carries
+/// `tiaotiaomao`, the compatibility package carries `multihop` (what v1.0.0 looks for).
+const BIN_LINUX: &str = "tiaotiaomao";
+const BIN_LINUX_LEGACY: &str = "multihop";
 const MAX_BINARY_BYTES: u64 = 200 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +43,7 @@ fn err(msg: impl Into<String>) -> UpdateError {
     UpdateError::Install(msg.into())
 }
 
-/// `multihop.exe` -> `multihop.exe.old`
+/// `tiaotiaomao.exe` -> `tiaotiaomao.exe.old`
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
@@ -49,12 +51,13 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Take the program out of the archive. Entries are matched by file name only and nothing is
-/// extracted to a path, so an archive cannot write anywhere else.
+/// extracted to a path, so an archive cannot write anywhere else. Both package names and both
+/// program names are accepted, so an old package and a new one both install.
 pub fn extract_binary(asset: &str, archive: &[u8]) -> Result<Vec<u8>, UpdateError> {
-    if asset != ASSET_LINUX {
+    if asset != ASSET_LINUX && asset != ASSET_LINUX_LEGACY {
         return Err(UpdateError::UnsupportedPlatform);
     }
-    let bytes = extract_tar_gz(archive, BIN_LINUX)?;
+    let bytes = extract_tar_gz(archive, &[BIN_LINUX, BIN_LINUX_LEGACY])?;
     // a quick look at the first bytes: a wrong or empty file must never replace the program
     if !bytes.starts_with(b"ELF") {
         return Err(UpdateError::Archive(
@@ -75,7 +78,7 @@ fn unreadable() -> UpdateError {
     UpdateError::Archive("安装包无法解压（文件可能已损坏），已中止，没有改动任何文件".to_string())
 }
 
-fn extract_tar_gz(archive: &[u8], want: &str) -> Result<Vec<u8>, UpdateError> {
+fn extract_tar_gz(archive: &[u8], want: &[&str]) -> Result<Vec<u8>, UpdateError> {
     let decoder = flate2::read::GzDecoder::new(Cursor::new(archive));
     let mut tar = tar::Archive::new(decoder);
     for entry in tar.entries().map_err(|_| unreadable())? {
@@ -87,7 +90,7 @@ fn extract_tar_gz(archive: &[u8], want: &str) -> Result<Vec<u8>, UpdateError> {
             .path()
             .map_err(|_| unreadable())?
             .file_name()
-            .is_some_and(|n| n == want);
+            .is_some_and(|n| want.iter().any(|w| n == *w));
         if is_wanted {
             let mut out = Vec::new();
             entry
@@ -97,7 +100,7 @@ fn extract_tar_gz(archive: &[u8], want: &str) -> Result<Vec<u8>, UpdateError> {
             return Ok(out);
         }
     }
-    Err(missing(want))
+    Err(missing(&want.join(" 或 ")))
 }
 
 /// The state after a successful swap. `rollback` puts the old program back, for when the new

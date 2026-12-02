@@ -317,8 +317,9 @@ fn split_host(raw: &str) -> (String, Option<u16>) {
 }
 
 /// The address this site is reached at, as the page should show it: the request's `Host` and
-/// protocol, with `MULTIHOP_PUBLIC_SCHEME` / `MULTIHOP_PUBLIC_PORT` winning when set (the same
-/// settings the jump flow writes its links with).
+/// protocol, with `TIAOTIAOMAO_PUBLIC_SCHEME` / `TIAOTIAOMAO_PUBLIC_PORT` (old `MULTIHOP_`
+/// names still accepted) winning when set (the same settings the jump flow writes its links
+/// with).
 fn public_origin(headers: &axum::http::HeaderMap) -> String {
     let raw = headers
         .get(header::HOST)
@@ -334,11 +335,11 @@ fn public_origin(headers: &axum::http::HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(',').next())
         .map(|v| v.trim().to_ascii_lowercase());
-    let scheme = match std::env::var("MULTIHOP_PUBLIC_SCHEME") {
-        Ok(v) if v.eq_ignore_ascii_case("http") => "http".to_string(),
+    let scheme = match crate::env_compat::var("TIAOTIAOMAO_PUBLIC_SCHEME") {
+        Some(v) if v.eq_ignore_ascii_case("http") => "http".to_string(),
         // empty, https, or an invalid value: https, as `PublicConfig::from_env` decides
-        Ok(_) => "https".to_string(),
-        Err(_) => match forwarded.as_deref() {
+        Some(_) => "https".to_string(),
+        None => match forwarded.as_deref() {
             Some("http") => "http".to_string(),
             Some("https") => "https".to_string(),
             _ if host.contains("localhost") || host.contains("127.0.0.1") || host == "[::1]" => {
@@ -347,8 +348,7 @@ fn public_origin(headers: &axum::http::HeaderMap) -> String {
             _ => "https".to_string(),
         },
     };
-    let port = std::env::var("MULTIHOP_PUBLIC_PORT")
-        .ok()
+    let port = crate::env_compat::var("TIAOTIAOMAO_PUBLIC_PORT")
         .filter(|v| !v.is_empty())
         .and_then(|v| v.parse::<u16>().ok())
         .or(host_port);
