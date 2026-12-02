@@ -817,9 +817,6 @@ textarea.form-control {
 .urls-wrap {
   overflow-x: visible;
 }
-.player-hide {
-  display: none;
-}
 /* 固定布局 + 全百分比列宽：表格永远等于卡片宽度，长内容省略，不会出现横向滑条 */
 .urls-table {
   table-layout: fixed;
