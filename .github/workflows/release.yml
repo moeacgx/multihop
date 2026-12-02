@@ -20,8 +20,11 @@ env:
   CARGO_TERM_COLOR: always
   # 手动运行时用填写的标签，推标签触发时用被推送的标签
   TAG: ${{ inputs.tag || github.ref_name }}
-  # 资产名是固定的：程序内置的更新器按这个名字找，不要改
-  ASSET: multihop-linux-x86_64.tar.gz
+  # 新版程序内置的更新器按新名字找包
+  ASSET: tiaotiaomao-linux-x86_64.tar.gz
+  # 兼容包：v1.0.0 及更早的程序只认这个名字（里面是同一份二进制，文件名 multihop）。
+  # 每次发布都要带上，否则旧版就升不上来。
+  ASSET_LEGACY: multihop-linux-x86_64.tar.gz
 
 jobs:
   build:
@@ -51,19 +54,28 @@ jobs:
       - name: 编译 release
         run: cargo build --release --target x86_64-unknown-linux-gnu
 
+      # 同一份二进制打两个包：
+      #   tiaotiaomao-linux-x86_64.tar.gz 里是 tiaotiaomao（新名）
+      #   multihop-linux-x86_64.tar.gz    里是 multihop（旧版更新器只按这个名字找文件）
       - name: 打包并生成 sha256
         run: |
-          tar -czf "$ASSET" -C target/x86_64-unknown-linux-gnu/release multihop
-          sha256sum "$ASSET" > "$ASSET.sha256"
-          cat "$ASSET.sha256"
+          src=target/x86_64-unknown-linux-gnu/release/tiaotiaomao
+          stage="$(mktemp -d)"
+          cp "$src" "$stage/tiaotiaomao"
+          cp "$src" "$stage/multihop"
+          tar -czf "$ASSET" -C "$stage" tiaotiaomao
+          tar -czf "$ASSET_LEGACY" -C "$stage" multihop
+          sha256sum "$ASSET" "$ASSET_LEGACY" > packages.sha256
+          cat packages.sha256
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ASSET }}
+          name: packages
           path: |
             ${{ env.ASSET }}
-            ${{ env.ASSET }}.sha256
+            ${{ env.ASSET_LEGACY }}
+            packages.sha256
           if-no-files-found: error
 
   release:
@@ -84,11 +96,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # 把构建任务生成的 sha256 做成 SHA256SUMS，并再校验一遍
+      # 两个包都列进 SHA256SUMS，并再校验一遍
       - name: 生成 SHA256SUMS
         working-directory: dist
         run: |
-          cat "$ASSET.sha256" > SHA256SUMS
+          mv packages.sha256 SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -110,22 +122,22 @@ jobs:
             echo "**方式一：手动下载替换**"
             echo
             echo "1. 停掉正在运行的服务。"
-            echo "2. 下载 \`multihop-linux-x86_64.tar.gz\`，解压得到 \`multihop\`。"
+            echo "2. 下载 \`tiaotiaomao-linux-x86_64.tar.gz\`，解压得到 \`tiaotiaomao\`。"
             echo "3. 用它替换原来的程序文件，数据库文件不用动。"
             echo "4. 重新启动服务。"
             echo
             echo "**方式二：用内置更新（Linux）**"
             echo
             echo "- 后台：页头右上角版本号旁点「检查更新」，确认后点「立即更新」，程序会自己下载、校验、替换并重启。后台每天打开时也会自动检查一次，有新版本会弹出提醒。"
-            echo "- 命令行：\`multihop update --check\` 只检查，\`multihop update\` 下载、校验并替换程序（加 \`--yes\` 不询问），替换后重启服务。"
+            echo "- 命令行：\`tiaotiaomao update --check\` 只检查，\`tiaotiaomao update\` 下载、校验并替换程序（加 \`--yes\` 不询问），替换后重启服务。"
             echo "- 下载的安装包会用本页的 \`SHA256SUMS\` 校验，校验不通过就不会替换任何文件。旧程序保留为 \`.old\` 文件，下次更新时先删除。"
-            echo "- 设置环境变量 \`MULTIHOP_UPDATE_DISABLE=1\` 可以关闭内置更新（命令不可用，后台也不显示入口和提醒）。"
+            echo "- 设置环境变量 \`TIAOTIAOMAO_UPDATE_DISABLE=1\` 可以关闭内置更新（命令不可用，后台也不显示入口和提醒）；旧名 \`MULTIHOP_UPDATE_DISABLE\` 仍然有效。"
             echo
             echo "## 配置注意事项"
             echo
-            echo "- 必须设置 \`ADMIN_PASSWORD\`，没设服务不启动；其余配置项（\`MULTIHOP_DB_PATH\`、\`MULTIHOP_BIND\`、\`MULTIHOP_PORT\` 等）和升级前一样，不用改。"
-            echo "- 数据库不需要手动处理，程序启动时会自动迁移旧版数据库；升级前建议先备份 \`multihop.db\`。"
-            echo "- 服务启动时不会联网。只有后台每天自动检查一次、你点「检查更新」或运行 \`multihop update\` 时才访问 GitHub。"
+            echo "- 必须设置 \`ADMIN_PASSWORD\`，没设服务不启动；其余配置项（\`TIAOTIAOMAO_DB_PATH\`、\`TIAOTIAOMAO_BIND\`、\`TIAOTIAOMAO_PORT\` 等）和升级前一样，不用改。旧的 \`MULTIHOP_\` 名字仍然可用，启动日志会提示改名。"
+            echo "- 数据库不需要手动处理，程序启动时会自动迁移旧版数据库；默认库文件现在是 \`tiaotiaomao.db\`，旧版的 \`multihop.db\` 还在、新文件还没有时会继续用旧文件，不会新建空库。升级前建议先备份数据库。"
+            echo "- 服务启动时不会联网。只有后台每天自动检查一次、你点「检查更新」或运行 \`tiaotiaomao update\` 时才访问 GitHub。"
             echo "- 本版本只提供 Linux x86_64（glibc）的安装包。Windows 可以在后台检查到新版本，但不能自动更新，请自行编译或手动替换。"
           } > release-notes.md
 
@@ -135,8 +147,8 @@ jobs:
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md $prerelease
-            gh release upload "$TAG" --clobber "dist/$ASSET" dist/SHA256SUMS
+            gh release upload "$TAG" --clobber "dist/$ASSET" "dist/$ASSET_LEGACY" dist/SHA256SUMS
           else
             gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md $prerelease \
-              "dist/$ASSET" dist/SHA256SUMS
+              "dist/$ASSET" "dist/$ASSET_LEGACY" dist/SHA256SUMS
           fi

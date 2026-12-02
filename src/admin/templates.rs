@@ -93,7 +93,7 @@ pub fn layout_with_actions(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{title} - 多跳跳转</title>
+<title>{title} - 跳跳猫 TiaoTiaoMao</title>
 <link rel="stylesheet" href="/admin/static/tabler.css">
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
@@ -103,7 +103,7 @@ pub fn layout_with_actions(
 <div class="aside-head">
 <a class="aside-brand" href="/admin/dashboard">
 <span class="brand-mark"><svg class="icon"><use href="#icon-route"/></svg></span>
-<span>多跳跳转<small class="brand-sub">后台管理</small></span>
+<span>跳跳猫<small class="brand-sub">TiaoTiaoMao 后台管理</small></span>
 </a>
 <button type="button" class="aside-toggle" aria-label="展开/收起菜单" data-action="toggle-aside">
 <svg class="icon"><use href="#icon-menu-2"/></svg>
@@ -174,7 +174,7 @@ pub fn login_page(error: Option<&str>) -> String {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>登录 - 多跳跳转</title>
+<title>登录 - 跳跳猫 TiaoTiaoMao</title>
 <link rel="stylesheet" href="/admin/static/tabler.css">
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
@@ -184,8 +184,8 @@ pub fn login_page(error: Option<&str>) -> String {
 <div class="login-card">
 <div class="login-brand">
 <span class="brand-mark"><svg class="icon"><use href="#icon-route"/></svg></span>
-<h1 class="login-title">多跳跳转</h1>
-<p class="login-subtitle">后台管理</p>
+<h1 class="login-title">跳跳猫</h1>
+<p class="login-subtitle">TiaoTiaoMao 后台管理</p>
 </div>
 <div class="login-form">
 {error}

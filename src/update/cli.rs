@@ -1,5 +1,5 @@
-//! The command line: `multihop` (start the server), `--version`, `--help` and
-//! `multihop update [--check] [--yes] [--force]`.
+//! The command line: `tiaotiaomao` (start the server), `--version`, `--help` and
+//! `tiaotiaomao update [--check] [--yes] [--force]`. The old name `multihop` still works.
 
 use std::io::{BufRead, Write};
 
@@ -21,7 +21,7 @@ pub enum Command {
     Version,
     Help,
     Update(UpdateOptions),
-    /// `multihop mcp`: the stdio MCP server that talks to `/api/v1`
+    /// `tiaotiaomao mcp`: the stdio MCP server that talks to `/api/v1`
     Mcp {
         url: String,
         token: String,
@@ -30,14 +30,14 @@ pub enum Command {
     Invalid(String),
 }
 
-pub const HELP_TEXT: &str = "多跳跳转（multihop）
+pub const HELP_TEXT: &str = "跳跳猫 TiaoTiaoMao（tiaotiaomao，旧名 multihop）
 
 用法：
-  multihop                    启动服务（默认）
-  multihop update [选项]      从 GitHub Releases 检查并更新到最新版本
-  multihop mcp [选项]         启动 MCP 服务（stdio），让 AI 助手通过 /api/v1 管理网址
-  multihop --version          打印版本号（也可用 -V 或 version）
-  multihop --help             显示这份帮助（也可用 -h 或 help）
+  tiaotiaomao                    启动服务（默认）
+  tiaotiaomao update [选项]      从 GitHub Releases 检查并更新到最新版本
+  tiaotiaomao mcp [选项]         启动 MCP 服务（stdio），让 AI 助手通过 /api/v1 管理网址
+  tiaotiaomao --version          打印版本号（也可用 -V 或 version）
+  tiaotiaomao --help             显示这份帮助（也可用 -h 或 help）
 
 update 的选项：
   --check    只检查有没有新版本，不下载
@@ -45,16 +45,17 @@ update 的选项：
   --force    版本相同时也强制更新
 
 mcp 的选项：
-  --url      后台地址，例如 http://127.0.0.1:3000（也可用环境变量 MULTIHOP_API_URL）
-  --token    API 密钥，在后台「MCP 管理」页创建（也可用环境变量 MULTIHOP_API_TOKEN）
+  --url      后台地址，例如 http://127.0.0.1:3000（也可用环境变量 TIAOTIAOMAO_API_URL）
+  --token    API 密钥，在后台「MCP 管理」页创建（也可用环境变量 TIAOTIAOMAO_API_TOKEN）
 
-环境变量 MULTIHOP_UPDATE_DISABLE=1 可关闭内置更新。
+环境变量 TIAOTIAOMAO_UPDATE_DISABLE=1 可关闭内置更新。
+旧的 MULTIHOP_ 前缀仍然可用，例如 MULTIHOP_UPDATE_DISABLE、MULTIHOP_API_TOKEN，用到时启动日志会提示改名。
 服务启动时不会联网检查更新。只有运行 update、后台每天自动检查一次、或在后台点「检查更新」时才访问 GitHub。
 ";
 
-/// The version line: `multihop 1.0.0`
+/// The version line: `tiaotiaomao 1.0.0`
 pub fn version_line() -> String {
-    format!("multihop {}", CURRENT_VERSION)
+    format!("tiaotiaomao {}", CURRENT_VERSION)
 }
 
 /// Read the arguments after the program name
@@ -85,19 +86,20 @@ pub fn parse_args(args: &[String]) -> Command {
         }
         "mcp" => parse_mcp(&args[1..]),
         other => Command::Invalid(format!(
-            "不认识的参数「{}」，运行 multihop --help 查看用法",
+            "不认识的参数「{}」，运行 tiaotiaomao --help 查看用法",
             other
         )),
     }
 }
 
-/// `multihop mcp --url <地址> --token <密钥>`. What the flags leave out is read from
-/// `MULTIHOP_API_URL` and `MULTIHOP_API_TOKEN`. A message about a bad argument never repeats a
-/// value that was given, so a key does not end up in a terminal log.
+/// `tiaotiaomao mcp --url <地址> --token <密钥>`. What the flags leave out is read from
+/// `TIAOTIAOMAO_API_URL` and `TIAOTIAOMAO_API_TOKEN` (old names `MULTIHOP_API_URL` and
+/// `MULTIHOP_API_TOKEN`). A message about a bad argument never repeats a value that was given,
+/// so a key does not end up in a terminal log.
 fn parse_mcp(args: &[String]) -> Command {
-    let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let mut url = from_env("MULTIHOP_API_URL");
-    let mut token = from_env("MULTIHOP_API_TOKEN");
+    let from_env = |name: &str| crate::env_compat::var(name);
+    let mut url = from_env("TIAOTIAOMAO_API_URL");
+    let mut token = from_env("TIAOTIAOMAO_API_TOKEN");
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -141,16 +143,16 @@ fn parse_mcp(args: &[String]) -> Command {
     match (url, token) {
         (Some(url), Some(token)) => Command::Mcp { url, token },
         (None, _) => Command::Invalid(
-            "缺少后台地址：请用 --url 或环境变量 MULTIHOP_API_URL 提供，例如 http://127.0.0.1:3000"
+            "缺少后台地址：请用 --url 或环境变量 TIAOTIAOMAO_API_URL 提供，例如 http://127.0.0.1:3000"
                 .to_string(),
         ),
         (_, None) => Command::Invalid(
-            "缺少 API 密钥：请用 --token 或环境变量 MULTIHOP_API_TOKEN 提供".to_string(),
+            "缺少 API 密钥：请用 --token 或环境变量 TIAOTIAOMAO_API_TOKEN 提供".to_string(),
         ),
     }
 }
 
-/// Run `multihop update` and return the exit code: 0 done (or nothing to do), 1 failed.
+/// Run `tiaotiaomao update` and return the exit code: 0 done (or nothing to do), 1 failed.
 /// `ask` answers the question "update now?" (true to go on); `out` receives every message.
 pub fn run_update_command(
     updater: &Updater,
@@ -199,7 +201,7 @@ fn run(
         if report.has_update {
             match updater.asset_problem(&report) {
                 None => {
-                    let _ = writeln!(out, "运行 multihop update 即可更新。");
+                    let _ = writeln!(out, "运行 tiaotiaomao update 即可更新。");
                 }
                 // e.g. Windows: the check works, the update does not
                 Some(reason) => {

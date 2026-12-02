@@ -83,7 +83,7 @@ fn the_handshake_lists_eight_tools() {
     );
     assert_eq!(init["id"], 7);
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
-    assert_eq!(init["result"]["serverInfo"]["name"], "multihop");
+    assert_eq!(init["result"]["serverInfo"]["name"], "tiaotiaomao");
     assert!(init["result"]["capabilities"]["tools"].is_object());
     // a notification has no id and gets no answer
     let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
@@ -95,7 +95,7 @@ fn the_handshake_lists_eight_tools() {
     assert_eq!(
         names,
         [
-            "multihop_context",
+            "tiaotiaomao_context",
             "list_urls",
             "get_url",
             "create_url",

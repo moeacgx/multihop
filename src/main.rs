@@ -1,5 +1,6 @@
 mod admin;
 mod core;
+mod env_compat;
 mod mcp;
 mod page;
 mod plugins;
@@ -14,7 +15,31 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// 程序更名后，用旧名字（`multihop`）启动时在标准错误上提示一次。判断依据是可执行文件的
+/// 文件名，不依赖命令行参数，所以 `multihop`、`multihop mcp`、`multihop update` 都会提示。
+fn is_invoked_by_old_name(exe: Option<&std::path::Path>) -> bool {
+    exe.and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().eq_ignore_ascii_case("multihop"))
+        .unwrap_or(false)
+}
+
+/// 默认数据库文件名：新名字优先，但旧名字的库文件在、新名字的不在时继续用旧文件，
+/// 不丢数据也不悄悄新建空库。
+fn default_db_path(dir: &std::path::Path) -> PathBuf {
+    let new_path = dir.join("tiaotiaomao.db");
+    let old_path = dir.join("multihop.db");
+    if !new_path.exists() && old_path.exists() {
+        old_path
+    } else {
+        new_path
+    }
+}
+
 fn main() {
+    let exe = std::env::current_exe().ok();
+    if is_invoked_by_old_name(exe.as_deref()) {
+        eprintln!("提示：程序已更名为 tiaotiaomao，multihop 只是兼容别名，请改用 tiaotiaomao。");
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     match update::parse_args(&args) {
         update::Command::Serve => {}
@@ -80,31 +105,27 @@ async fn serve() {
         .with_max_level(tracing::Level::INFO)
         .init();
 
-    tracing::info!("多跳跳转服务启动中");
+    tracing::info!("跳跳猫服务启动中");
 
-    // 监听地址：MULTIHOP_BIND（默认 127.0.0.1）和 MULTIHOP_PORT（兼容旧的 ADMIN_PORT，默认 3000）
-    let bind = env::var("MULTIHOP_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port: u16 = env::var("MULTIHOP_PORT")
-        .or_else(|_| env::var("ADMIN_PORT"))
-        .ok()
+    // 监听地址：TIAOTIAOMAO_BIND（旧名 MULTIHOP_BIND，默认 127.0.0.1）和
+    // TIAOTIAOMAO_PORT（旧名 MULTIHOP_PORT，再退到更早的 ADMIN_PORT，默认 3000）
+    let bind = env_compat::var("TIAOTIAOMAO_BIND").unwrap_or_else(|| "127.0.0.1".to_string());
+    let port: u16 = env_compat::var("TIAOTIAOMAO_PORT")
+        .or_else(|| env::var("ADMIN_PORT").ok())
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
     let addr: SocketAddr = format!("{}:{}", bind, port)
         .parse()
-        .expect("MULTIHOP_BIND 不是有效的 IP 地址");
+        .expect("TIAOTIAOMAO_BIND 不是有效的 IP 地址");
 
     // 先占住端口再启动插件：更新重启时新进程在这里等旧进程退出，不会和它同时跑定时任务
     let listener = bind_with_retry(addr).await;
 
-    // 数据库路径：MULTIHOP_DB_PATH，没设就用当前目录下的 multihop.db
-    let storage_path = env::var("MULTIHOP_DB_PATH")
-        .ok()
+    // 数据库路径：TIAOTIAOMAO_DB_PATH（旧名 MULTIHOP_DB_PATH）。没设时默认当前目录的
+    // tiaotiaomao.db；旧版的 multihop.db 还在、新文件还没有时，继续用旧文件。
+    let storage_path = env_compat::var("TIAOTIAOMAO_DB_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let mut path = env::current_dir().expect("无法读取当前目录");
-            path.push("multihop.db");
-            path
-        });
+        .unwrap_or_else(|| default_db_path(&env::current_dir().expect("无法读取当前目录")));
     tracing::info!("数据库：{}", storage_path.display());
 
     // 跳转用自己的存储连接，后台和插件定时任务经核心共用另一个连接。
@@ -121,7 +142,7 @@ async fn serve() {
     let auth = admin::AdminAuth::new(Some(credentials));
     tracing::info!("管理员账号：{}", admin_username);
     tracing::info!(
-        "浏览统计按 {} 切分日期（MULTIHOP_TZ_OFFSET_HOURS）",
+        "浏览统计按 {} 切分日期（TIAOTIAOMAO_TZ_OFFSET_HOURS）",
         stats::tz_label(stats::tz_offset_hours())
     );
 
@@ -153,6 +174,40 @@ mod tests {
     use super::*;
     use plugins::DomainColor;
     use storage::{DomainPool, ExitMode, PageOverride, RootDomainRecord, UrlRecord};
+
+    #[test]
+    fn old_binary_name_is_detected() {
+        use std::path::Path;
+        // 路径分隔符跟着平台走：Windows 上反斜杠才算分隔符，Linux 上不算
+        let (old, new) = if cfg!(windows) {
+            ("C:\\tools\\multihop.exe", "C:\\tools\\tiaotiaomao.exe")
+        } else {
+            ("/usr/local/bin/multihop", "/usr/local/bin/tiaotiaomao")
+        };
+        assert!(is_invoked_by_old_name(Some(Path::new(old))));
+        assert!(!is_invoked_by_old_name(Some(Path::new(new))));
+        assert!(!is_invoked_by_old_name(None));
+    }
+
+    #[test]
+    fn default_db_prefers_the_new_name() {
+        let dir = std::env::temp_dir().join(format!("tiaotiaomao-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 两个文件都没有：用新名字
+        assert_eq!(default_db_path(&dir), dir.join("tiaotiaomao.db"));
+
+        // 只有旧文件：继续用旧文件，不新建空库
+        std::fs::write(dir.join("multihop.db"), b"old").unwrap();
+        assert_eq!(default_db_path(&dir), dir.join("multihop.db"));
+
+        // 新文件一出现就用新文件
+        std::fs::write(dir.join("tiaotiaomao.db"), b"new").unwrap();
+        assert_eq!(default_db_path(&dir), dir.join("tiaotiaomao.db"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_core_initialization() {

@@ -54,26 +54,27 @@ pub struct PublicConfig {
 }
 
 impl PublicConfig {
-    /// `MULTIHOP_PUBLIC_SCHEME` (`https` by default) and `MULTIHOP_PUBLIC_PORT` (none by
-    /// default, so the scheme's standard port)
+    /// `TIAOTIAOMAO_PUBLIC_SCHEME` (`https` by default) and `TIAOTIAOMAO_PUBLIC_PORT` (none
+    /// by default, so the scheme's standard port), with the old `MULTIHOP_` names still read
+    /// as a fallback
     pub fn from_env() -> Self {
-        let scheme = match std::env::var("MULTIHOP_PUBLIC_SCHEME") {
-            Ok(v) if v.eq_ignore_ascii_case("http") => "http".to_string(),
-            Ok(v) if v.is_empty() || v.eq_ignore_ascii_case("https") => "https".to_string(),
-            Ok(v) => {
+        let scheme = match crate::env_compat::var("TIAOTIAOMAO_PUBLIC_SCHEME") {
+            Some(v) if v.eq_ignore_ascii_case("http") => "http".to_string(),
+            Some(v) if v.is_empty() || v.eq_ignore_ascii_case("https") => "https".to_string(),
+            Some(v) => {
                 tracing::warn!(
-                    "MULTIHOP_PUBLIC_SCHEME 的值 {:?} 无效，只能是 http 或 https，已改用 https",
+                    "TIAOTIAOMAO_PUBLIC_SCHEME 的值 {:?} 无效，只能是 http 或 https，已改用 https",
                     v
                 );
                 "https".to_string()
             }
-            Err(_) => "https".to_string(),
+            None => "https".to_string(),
         };
-        let port = match std::env::var("MULTIHOP_PUBLIC_PORT") {
-            Ok(v) if !v.is_empty() => match v.parse::<u16>() {
+        let port = match crate::env_compat::var("TIAOTIAOMAO_PUBLIC_PORT") {
+            Some(v) if !v.is_empty() => match v.parse::<u16>() {
                 Ok(p) => Some(p),
                 Err(_) => {
-                    tracing::warn!("MULTIHOP_PUBLIC_PORT 的值 {:?} 无效，已忽略", v);
+                    tracing::warn!("TIAOTIAOMAO_PUBLIC_PORT 的值 {:?} 无效，已忽略", v);
                     None
                 }
             },

@@ -16,8 +16,20 @@ pub const WRITE_URLS: &str = "urls:write";
 pub const READ_STATS: &str = "stats:read";
 pub const READ_DOMAINS: &str = "domains:read";
 
-/// The permission a tool needs; none for `multihop_context`, which every key may call
+/// The tool every key may call, to check who it is. `tools/list` shows the first name; the
+/// other is the pre-rename name, still callable so a configured client keeps working.
+pub const CONTEXT_TOOL: &str = "tiaotiaomao_context";
+pub const CONTEXT_TOOL_LEGACY: &str = "multihop_context";
+
+fn is_context_tool(name: &str) -> bool {
+    name == CONTEXT_TOOL || name == CONTEXT_TOOL_LEGACY
+}
+
+/// The permission a tool needs; none for `tiaotiaomao_context`, which every key may call
 pub fn required_permission(name: &str) -> Option<&'static str> {
+    if is_context_tool(name) {
+        return None;
+    }
     match name {
         "list_urls" | "get_url" => Some(READ_URLS),
         "create_url" | "update_url" | "rotate_url" | "delete_url" => Some(WRITE_URLS),
@@ -84,7 +96,7 @@ pub fn list() -> Vec<Value> {
     update.insert("id".to_string(), id.clone());
     vec![
         tool(
-            "multihop_context",
+            CONTEXT_TOOL,
             "返回当前密钥的名称、权限、过期时间和程序版本（不含密钥本身）。接入后先调用它，核对身份和权限。",
             json!({}),
             &[],
@@ -229,7 +241,7 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
         body
     };
     match name {
-        "multihop_context" => Ok(get("/api/v1/context".to_string())),
+        n if is_context_tool(n) => Ok(get("/api/v1/context".to_string())),
         "list_urls" => Ok(get(match optional_int(args, "category")? {
             Some(c) => format!("/api/v1/urls?category={}", c),
             None => "/api/v1/urls".to_string(),
@@ -273,7 +285,7 @@ pub fn plan(name: &str, args: &Value) -> Result<Plan, String> {
             Some(_) => Err("pool 只能是 entry、transit 或 exit".to_string()),
         },
         other => Err(format!(
-            "未知工具「{}」，可用工具：multihop_context、list_urls、get_url、create_url、update_url、rotate_url、delete_url、get_url_stats、list_domains",
+            "未知工具「{}」，可用工具：tiaotiaomao_context、list_urls、get_url、create_url、update_url、rotate_url、delete_url、get_url_stats、list_domains",
             other
         )),
     }

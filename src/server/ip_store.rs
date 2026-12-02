@@ -1,4 +1,5 @@
-//! What the visit log stores of the client address. `MULTIHOP_STORE_IP` picks the mode:
+//! What the visit log stores of the client address. `TIAOTIAOMAO_STORE_IP` (old name
+//! `MULTIHOP_STORE_IP`) picks the mode:
 //!
 //! - `masked` (the default): IPv4 keeps its first three parts, IPv6 its first three groups;
 //!   the rest becomes `*`. Enough to tell one network from another, not enough to single out a
@@ -19,10 +20,10 @@ pub enum IpStoreMode {
     Off,
 }
 
-/// `MULTIHOP_STORE_IP`, read once
+/// `TIAOTIAOMAO_STORE_IP` (old name `MULTIHOP_STORE_IP`), read once
 pub fn mode() -> IpStoreMode {
     static MODE: OnceLock<IpStoreMode> = OnceLock::new();
-    *MODE.get_or_init(|| parse_mode(std::env::var("MULTIHOP_STORE_IP").ok().as_deref()))
+    *MODE.get_or_init(|| parse_mode(crate::env_compat::var("TIAOTIAOMAO_STORE_IP").as_deref()))
 }
 
 /// Parse the setting without touching the environment
@@ -33,7 +34,7 @@ pub fn parse_mode(raw: Option<&str>) -> IpStoreMode {
         Some("off") => IpStoreMode::Off,
         Some(other) => {
             tracing::warn!(
-                "MULTIHOP_STORE_IP 的值 {:?} 无效，只能是 masked、full 或 off，已改用 masked",
+                "TIAOTIAOMAO_STORE_IP 的值 {:?} 无效，只能是 masked、full 或 off，已改用 masked",
                 other
             );
             IpStoreMode::Masked

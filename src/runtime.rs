@@ -28,8 +28,8 @@ pub type SharedCore = Arc<Mutex<Core>>;
 
 pub const PLUGIN_MONITOR: &str = "monitor";
 pub const PLUGIN_CLOUDFLARE: &str = "cloudflare";
-pub const ENV_MONITOR_INTERVAL: &str = "MULTIHOP_MONITOR_INTERVAL_SECS";
-pub const ENV_CLOUDFLARE_INTERVAL: &str = "MULTIHOP_CLOUDFLARE_SYNC_SECS";
+pub const ENV_MONITOR_INTERVAL: &str = "TIAOTIAOMAO_MONITOR_INTERVAL_SECS";
+pub const ENV_CLOUDFLARE_INTERVAL: &str = "TIAOTIAOMAO_CLOUDFLARE_SYNC_SECS";
 
 /// Probing is billed per call, so the default is one round per hour
 const DEFAULT_MONITOR_INTERVAL_SECS: u64 = 3600;

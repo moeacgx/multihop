@@ -72,7 +72,7 @@ fn domain(name: &str, pool: DomainPool, prefix: Option<&str>, pooled: bool) -> R
 /// One entry domain, `transit` transit domains and `exit` exit domains, all pooled
 fn app_with_pools(transit: &[&str], exit: &[&str]) -> App {
     let db_path = std::env::temp_dir().join(format!(
-        "multihop-server-test-{}-{}.db",
+        "tiaotiaomao-server-test-{}-{}.db",
         std::process::id(),
         NEXT_DB.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     ));

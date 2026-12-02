@@ -18,14 +18,17 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(name: &str) -> Sandbox {
-        let dir =
-            std::env::temp_dir().join(format!("multihop-update-{}-{}", std::process::id(), name));
+        let dir = std::env::temp_dir().join(format!(
+            "tiaotiaomao-update-{}-{}",
+            std::process::id(),
+            name
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join(if cfg!(windows) {
-            "multihop.exe"
+            "tiaotiaomao.exe"
         } else {
-            "multihop"
+            "tiaotiaomao"
         });
         fs::write(&exe, b"OLD PROGRAM").unwrap();
         Sandbox { dir, exe }
@@ -132,7 +135,7 @@ fn asset_for_windows_is_a_manual_download() {
 fn asset_for_linux_x86_64() {
     assert_eq!(
         asset_name_for("linux", "x86_64", "gnu").unwrap(),
-        "multihop-linux-x86_64.tar.gz"
+        "tiaotiaomao-linux-x86_64.tar.gz"
     );
 }
 
@@ -214,10 +217,10 @@ fn sha256_mismatch_and_missing_entry_are_refused() {
 
 #[test]
 fn extract_tar_gz_takes_the_program_by_name() {
-    let tgz = make_tar_gz("multihop", FAKE_ELF);
+    let tgz = make_tar_gz("tiaotiaomao", FAKE_ELF);
     assert_eq!(extract_binary(ASSET_LINUX, &tgz).unwrap(), FAKE_ELF);
     // a folder in front of the name is fine: only the file name matters
-    let nested = make_tar_gz("multihop-1.0.1/multihop", FAKE_ELF);
+    let nested = make_tar_gz("tiaotiaomao-1.0.1/tiaotiaomao", FAKE_ELF);
     assert_eq!(extract_binary(ASSET_LINUX, &nested).unwrap(), FAKE_ELF);
 }
 
@@ -228,7 +231,7 @@ fn extract_refuses_wrong_missing_or_broken_content() {
         extract_binary(ASSET_LINUX, &no_program),
         Err(UpdateError::Archive(_))
     ));
-    let not_a_program = make_tar_gz("multihop", b"just text");
+    let not_a_program = make_tar_gz("tiaotiaomao", b"just text");
     assert!(matches!(
         extract_binary(ASSET_LINUX, &not_a_program),
         Err(UpdateError::Archive(_))
@@ -238,7 +241,7 @@ fn extract_refuses_wrong_missing_or_broken_content() {
         Err(UpdateError::Archive(_))
     ));
     assert_eq!(
-        extract_binary("multihop-windows-x86_64.zip", b"x").unwrap_err(),
+        extract_binary("tiaotiaomao-windows-x86_64.zip", b"x").unwrap_err(),
         UpdateError::UnsupportedPlatform
     );
 }
@@ -338,7 +341,7 @@ fn checksum_mismatch_aborts_and_writes_nothing() {
     let asset = this_asset();
     let mut source = FakeSource::new("v1.0.1");
     // the package changed after SHA256SUMS was made: the hash no longer matches
-    let tampered = make_tar_gz("multihop", b"ELF tampered");
+    let tampered = make_tar_gz("tiaotiaomao", b"ELF tampered");
     source.files.insert(asset.to_string(), tampered);
     let updater = updater_for(Arc::new(source), &sb, asset);
     let before = sb.files();
@@ -401,7 +404,11 @@ fn release_without_our_asset_is_refused() {
     let sb = Sandbox::new("flow-noasset");
     let asset = this_asset();
     let mut source = FakeSource::new("v1.0.1");
-    source.files.remove(asset);
+    // a release with neither package name is what "our asset is missing" means
+    for name in asset_names() {
+        source.files.remove(name);
+    }
+    debug_assert_eq!(source.files.len(), 1, "only SHA256SUMS is left");
     let updater = updater_for(Arc::new(source), &sb, asset);
     let report = updater.check().unwrap();
     assert!(report.has_update && !report.can_apply);
@@ -482,9 +489,9 @@ fn command_line_is_parsed() {
 fn version_line_uses_the_cargo_version() {
     assert_eq!(
         version_line(),
-        format!("multihop {}", env!("CARGO_PKG_VERSION"))
+        format!("tiaotiaomao {}", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(version_line(), "multihop 1.0.0");
+    assert_eq!(version_line(), "tiaotiaomao 1.0.0");
 }
 
 #[test]
@@ -619,7 +626,7 @@ fn cli_on_windows_checks_fine_but_says_to_download_by_hand() {
             && text.contains("当前是 Windows，自动更新只支持 Linux，请手动下载替换"),
         "{text}"
     );
-    assert!(!text.contains("运行 multihop update 即可更新"), "{text}");
+    assert!(!text.contains("运行 tiaotiaomao update 即可更新"), "{text}");
     // an update attempt is refused before anything is asked or downloaded
     let yes = UpdateOptions {
         yes: true,
@@ -630,4 +637,179 @@ fn cli_on_windows_checks_fine_but_says_to_download_by_hand() {
     assert!(text.contains("当前是 Windows"), "{text}");
     assert_eq!(fs::read(&sb.exe).unwrap(), b"OLD PROGRAM");
     assert_eq!(sb.files().len(), 1);
+}
+
+// ---- 从 v1.0.0 平滑升级 ---------------------------------------------------------------
+//
+// v1.0.0 的更新器写死了四件事：releases/latest 的地址、包名 multihop-linux-x86_64.tar.gz、
+// SHA256SUMS 里的同名条目、包里名为 multihop 的 ELF 文件。下面把 v1.0.0 的查找规则原样
+// 复刻成一个测试夹具，对着新发布的资产清单跑一遍：旧程序必须能找到包、校验通过、解出程序。
+// 规则出自 v1.0.0 的 src/update（mod.rs 的 ASSET_LINUX，install.rs 的 BIN_LINUX）。
+
+/// v1.0.0 更新器眼里的一份发布：它只认这些名字
+struct V100Updater<'a> {
+    source: &'a FakeSource,
+}
+
+impl V100Updater<'_> {
+    /// v1.0.0 的 `ASSET_LINUX`
+    const ASSET: &'static str = "multihop-linux-x86_64.tar.gz";
+    /// v1.0.0 的 `SUMS_NAME`
+    const SUMS: &'static str = "SHA256SUMS";
+    /// v1.0.0 的 `install::BIN_LINUX`
+    const BIN: &'static str = "multihop";
+
+    /// v1.0.0 的 `Updater::check`：按写死的包名在资产里找
+    fn can_apply(&self) -> bool {
+        self.source
+            .latest()
+            .map(|release| release.asset(Self::ASSET).is_some())
+            .unwrap_or(false)
+    }
+
+    /// v1.0.0 的 `fetch_binary`：下载包和 SHA256SUMS，按包名校验，再按写死的文件名解包
+    fn fetch_binary(&self) -> Result<Vec<u8>, UpdateError> {
+        let release = self.source.latest()?;
+        let asset = release
+            .asset(Self::ASSET)
+            .ok_or_else(|| UpdateError::AssetMissing(Self::ASSET.to_string()))?;
+        let sums = release
+            .asset(Self::SUMS)
+            .ok_or_else(|| UpdateError::ChecksumMissing(Self::ASSET.to_string()))?;
+        let archive = self.source.download(&asset.url)?;
+        let sums_text = self.source.download(&sums.url)?;
+        verify_sha256(&archive, &String::from_utf8_lossy(&sums_text), Self::ASSET)?;
+        // v1.0.0 只看文件名叫 multihop 的条目，别的一概不认
+        let got = extract_binary_compat_package(&archive, Self::BIN)?;
+        Ok(got)
+    }
+}
+
+/// v1.0.0 的 `extract_tar_gz` + ELF 检查，原样搬过来，只认一个文件名
+fn extract_binary_compat_package(archive: &[u8], want: &str) -> Result<Vec<u8>, UpdateError> {
+    let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(archive));
+    let mut tar = tar::Archive::new(decoder);
+    for entry in tar
+        .entries()
+        .map_err(|_| UpdateError::Archive("安装包无法解压".to_string()))?
+    {
+        let entry = entry.map_err(|_| UpdateError::Archive("安装包无法解压".to_string()))?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let is_wanted = entry
+            .path()
+            .map_err(|_| UpdateError::Archive("安装包无法解压".to_string()))?
+            .file_name()
+            .is_some_and(|n| n == want);
+        if is_wanted {
+            let mut out = Vec::new();
+            use std::io::Read;
+            entry
+                .take(1024 * 1024 * 1024)
+                .read_to_end(&mut out)
+                .map_err(|_| UpdateError::Archive("安装包无法解压".to_string()))?;
+            if !out.starts_with(b"ELF") {
+                return Err(UpdateError::Archive("不是 Linux 程序".to_string()));
+            }
+            return Ok(out);
+        }
+    }
+    Err(UpdateError::Archive(format!("没有找到 {}", want)))
+}
+
+#[test]
+fn v1_0_0_can_find_verify_and_unpack_the_new_release() {
+    // 每次发布同时产出两个包，旧的就在这里
+    let source = FakeSource::new("v1.0.1");
+    let old = V100Updater { source: &source };
+    assert!(
+        old.can_apply(),
+        "v1.0.0 找不到 {}，它就无法升级",
+        V100Updater::ASSET
+    );
+    let bytes = old.fetch_binary().expect("v1.0.0 解不出程序");
+    assert_eq!(bytes, FAKE_ELF);
+    // 校验和也认旧包名
+    let sums = String::from_utf8(
+        source
+            .files
+            .get(V100Updater::SUMS)
+            .expect("没有 SHA256SUMS")
+            .clone(),
+    )
+    .unwrap();
+    assert!(expected_sha256(&sums, V100Updater::ASSET).is_some());
+    assert!(expected_sha256(&sums, ASSET_LINUX).is_some());
+}
+
+#[test]
+fn v1_0_0_is_told_apart_by_an_old_style_release() {
+    // 只有新包名字的发布，v1.0.0 确实找不到——这正是必须两个包都发的原因
+    let mut source = FakeSource::with_files("v1.0.1", &[]);
+    source.publish_package(ASSET_LINUX, "tiaotiaomao");
+    let old = V100Updater { source: &source };
+    assert!(!old.can_apply());
+    assert!(matches!(
+        old.fetch_binary(),
+        Err(UpdateError::AssetMissing(_))
+    ));
+}
+
+#[test]
+fn the_new_updater_prefers_the_new_name_and_still_takes_the_old_one() {
+    let sb = Sandbox::new("both-names");
+    let source = Arc::new(FakeSource::new("v1.0.1"));
+
+    // 两个包都在：下载新名字的那个
+    let report = updater_for(source.clone(), &sb, ASSET_LINUX)
+        .check()
+        .unwrap();
+    assert!(report.can_apply);
+    let pending = updater_for(source.clone(), &sb, ASSET_LINUX)
+        .apply_release(&report.release)
+        .unwrap();
+    assert_eq!(pending.version, "1.0.1");
+    assert_eq!(fs::read(&sb.exe).unwrap(), FAKE_ELF);
+    let downloaded = source.downloads.lock().unwrap().clone();
+    assert!(
+        downloaded.contains(&ASSET_LINUX.to_string()),
+        "{downloaded:?}"
+    );
+
+    // 只有旧包名字的发布（发版过渡期可能出现）：新版更新器也能用
+    let mut legacy_only = FakeSource::with_files("v1.0.2", &[]);
+    legacy_only.publish_package(ASSET_LINUX_LEGACY, "multihop");
+    let legacy_only = Arc::new(legacy_only);
+    let report = updater_for(legacy_only.clone(), &sb, ASSET_LINUX)
+        .check()
+        .unwrap();
+    assert!(report.can_apply);
+    let binary = updater_for(legacy_only, &sb, ASSET_LINUX)
+        .fetch_binary(&report.release)
+        .unwrap();
+    assert_eq!(binary, FAKE_ELF);
+}
+
+#[test]
+fn both_package_names_and_both_program_names_are_accepted() {
+    let new_pkg = make_tar_gz("tiaotiaomao", FAKE_ELF);
+    let old_pkg = make_tar_gz("multihop", FAKE_ELF);
+    for asset in [ASSET_LINUX, ASSET_LINUX_LEGACY] {
+        assert_eq!(extract_binary(asset, &new_pkg).unwrap(), FAKE_ELF);
+        assert_eq!(extract_binary(asset, &old_pkg).unwrap(), FAKE_ELF);
+    }
+    assert_eq!(
+        asset_names(),
+        [ASSET_LINUX, ASSET_LINUX_LEGACY],
+        "新名字排在前面"
+    );
+}
+
+#[test]
+fn the_latest_url_points_at_the_new_repository() {
+    assert_eq!(
+        LATEST_URL,
+        "https://api.github.com/repos/moeacgx/tiaotiaomao/releases/latest"
+    );
 }

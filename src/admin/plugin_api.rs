@@ -25,14 +25,27 @@ fn unknown_plugin() -> AdminError {
     AdminError::InvalidInput("没有这个插件".to_string())
 }
 
+/// A request from a client built before the rename still names its keys `MULTIHOP_*`. The new
+/// name wins when both are sent; nothing is silently dropped.
+fn rename_old_keys(input: &HashMap<String, Option<String>>) -> HashMap<String, Option<String>> {
+    let mut out: HashMap<String, Option<String>> = HashMap::with_capacity(input.len());
+    for (key, value) in input {
+        let name = crate::env_compat::renamed(key).unwrap_or_else(|| key.clone());
+        out.entry(name).or_insert_with(|| value.clone());
+    }
+    out
+}
+
 /// Check what the admin typed. Returns the values to store (trimmed, non-empty), or every
 /// problem in Chinese. Nothing is stored unless all values pass. A message never repeats a
-/// secret.
+/// secret. A request that still uses the pre-rename key (`MULTIHOP_SOURCE_IP`) is accepted and
+/// stored under the current name.
 pub fn validate_settings(
     plugin: &str,
     input: &HashMap<String, Option<String>>,
 ) -> Result<Vec<(&'static str, String)>, Vec<String>> {
     let specs = fields_for(plugin).ok_or_else(|| vec!["没有这个插件".to_string()])?;
+    let mut input = rename_old_keys(input);
     let mut errors = Vec::new();
     let mut unknown: Vec<&String> = input
         .keys()
@@ -45,7 +58,7 @@ pub fn validate_settings(
 
     let mut accepted = Vec::new();
     for spec in specs {
-        let Some(Some(raw)) = input.get(spec.key) else {
+        let Some(Some(raw)) = input.remove(spec.key) else {
             continue;
         };
         let value = raw.trim();

@@ -144,7 +144,7 @@ fn field_html(f: &FieldView) -> String {
 /// The note on top of the Cloudflare page: the SSL mode is flexible, so the origin needs port 80
 /// and no certificate. One small line; the full text opens on click.
 pub fn flexible_notice() -> String {
-    r##"<div class="note-line" id="cf-note" data-collapse data-open="false"><div class="note-line-head"><svg class="icon"><use href="#icon-info-circle"/></svg><span class="note-line-text"><strong>灵活模式，不需要源站证书。</strong>Cloudflare 用 HTTP 的 80 端口回源。</span><button type="button" class="note-line-btn" data-collapse-toggle aria-expanded="false" aria-controls="cf-note-body" data-label-closed="详细说明" data-label-open="收起说明"><span data-collapse-label>详细说明</span><svg class="icon collapse-chevron"><use href="#icon-chevron-down"/></svg></button></div><div class="collapse-body" id="cf-note-body"><div class="collapse-inner"><p class="note-line-more">访客到 Cloudflare 是 HTTPS，Cloudflare 到你的服务器是 HTTP，所以不用在服务器上放证书。Cloudflare 用 HTTP 的 80 端口回源，本程序默认监听 3000，所以要让服务器的 80 端口转到本程序：用 nginx 或 Caddy 反代，或把 <code>MULTIHOP_PORT</code> 设成 80。另外要注意：回源这一段没有加密。</p></div></div></div>"##
+    r##"<div class="note-line" id="cf-note" data-collapse data-open="false"><div class="note-line-head"><svg class="icon"><use href="#icon-info-circle"/></svg><span class="note-line-text"><strong>灵活模式，不需要源站证书。</strong>Cloudflare 用 HTTP 的 80 端口回源。</span><button type="button" class="note-line-btn" data-collapse-toggle aria-expanded="false" aria-controls="cf-note-body" data-label-closed="详细说明" data-label-open="收起说明"><span data-collapse-label>详细说明</span><svg class="icon collapse-chevron"><use href="#icon-chevron-down"/></svg></button></div><div class="collapse-body" id="cf-note-body"><div class="collapse-inner"><p class="note-line-more">访客到 Cloudflare 是 HTTPS，Cloudflare 到你的服务器是 HTTP，所以不用在服务器上放证书。Cloudflare 用 HTTP 的 80 端口回源，本程序默认监听 3000，所以要让服务器的 80 端口转到本程序：用 nginx 或 Caddy 反代，或把 <code>TIAOTIAOMAO_PORT</code> 设成 80。另外要注意：回源这一段没有加密。</p></div></div></div>"##
         .to_string()
 }
 
@@ -161,7 +161,7 @@ fn settings_hint(card: &PluginCard) -> &'static str {
 /// The settings card of one plugin page. It is folded by default: one title row with the status
 /// badge, and the form (one box per setting, save, and for Cloudflare the connection test) opens
 /// on a click on the row. The folded state is kept in the browser under
-/// `multihop:collapsed:<plugin>-settings`.
+/// `tiaotiaomao:collapsed:<plugin>-settings` (the old `multihop:` key is still read).
 pub fn settings_card(card: &PluginCard, fields: &[FieldView]) -> String {
     let mut boxes = String::new();
     for f in fields {

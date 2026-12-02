@@ -348,7 +348,7 @@ pub struct VisitEventRow {
     /// Unix seconds
     pub at: i64,
     pub day: String,
-    /// As stored: masked, full, or none when `MULTIHOP_STORE_IP=off`
+    /// As stored: masked, full, or none when `TIAOTIAOMAO_STORE_IP=off`
     pub ip: Option<String>,
     pub ua: String,
     pub entry_root: String,

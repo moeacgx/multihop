@@ -78,8 +78,8 @@ fn connect_tab(origin: &str) -> String {
 <div class="card-header"><h3 class="card-title">接入步骤</h3></div>
 <div class="card-body mcp-steps">
 <div class="mcp-step"><span class="mcp-step-no">1</span><div><div class="mcp-step-title">创建限定权限的密钥</div><p class="sub">仅授予此客户端所需的工具，写权限需要明确选择。<a href="#keys" data-mcp-tab-link="keys" data-action="new-key">创建 MCP 密钥</a></p></div></div>
-<div class="mcp-step"><span class="mcp-step-no">2</span><div><div class="mcp-step-title">配置客户端</div><p class="sub">在客户端环境中设置环境变量 <code>MULTIHOP_MCP_KEY</code>，值为刚创建的密钥，然后重启客户端。</p></div></div>
-<div class="mcp-step"><span class="mcp-step-no">3</span><div><div class="mcp-step-title">验证连接</div><p class="sub">调用 <code>multihop_context</code>，核对当前身份和权限。</p></div></div>
+<div class="mcp-step"><span class="mcp-step-no">2</span><div><div class="mcp-step-title">配置客户端</div><p class="sub">在客户端环境中设置环境变量 <code>TIAOTIAOMAO_MCP_KEY</code>，值为刚创建的密钥，然后重启客户端。</p></div></div>
+<div class="mcp-step"><span class="mcp-step-no">3</span><div><div class="mcp-step-title">验证连接</div><p class="sub">调用 <code>tiaotiaomao_context</code>，核对当前身份和权限。</p></div></div>
 </div>
 </div>
 <div class="card">
@@ -101,9 +101,9 @@ fn connect_tab(origin: &str) -> String {
 <div class="card-body">
 <div class="mcp-client-pane" data-mcp-client-pane="codex">
 <p class="sub">加到 <code>~/.codex/config.toml</code>：</p>
-<pre class="code-block" id="codex-config"><code>[mcp_servers.multihop]
+<pre class="code-block" id="codex-config"><code>[mcp_servers.tiaotiaomao]
 url = "{address}"
-bearer_token_env_var = "MULTIHOP_MCP_KEY"</code></pre>
+bearer_token_env_var = "TIAOTIAOMAO_MCP_KEY"</code></pre>
 <div class="mt-3"><button type="button" class="btn btn-sm btn-tint" data-action="copy-pre" data-target="codex-config"><svg class="icon"><use href="#icon-copy"/></svg>复制 Codex 配置</button></div>
 </div>
 <div class="mcp-client-pane" data-mcp-client-pane="cursor" hidden>
@@ -118,13 +118,13 @@ bearer_token_env_var = "MULTIHOP_MCP_KEY"</code></pre>
 </div>
 <pre class="code-block d-none" id="mcp-guide"><code>MCP 地址：{address}
 1. 在本页「调用密钥」创建限定权限的密钥。
-2. 在客户端环境中设置环境变量 MULTIHOP_MCP_KEY=<密钥>，然后重启客户端。
-3. 调用 multihop_context 核对当前身份和权限。</code></pre>"##,
+2. 在客户端环境中设置环境变量 TIAOTIAOMAO_MCP_KEY=<密钥>，然后重启客户端。
+3. 调用 tiaotiaomao_context 核对当前身份和权限。</code></pre>"##,
         address = esc(&address),
         cursor = esc(&serde_json::to_string_pretty(&serde_json::json!({
-            "mcpServers": { "multihop": {
+            "mcpServers": { "tiaotiaomao": {
                 "url": address,
-                "headers": { "Authorization": "Bearer ${env:MULTIHOP_MCP_KEY}" }
+                "headers": { "Authorization": "Bearer ${env:TIAOTIAOMAO_MCP_KEY}" }
             }}
         }))
         .unwrap_or_default()),
@@ -191,7 +191,7 @@ fn tools_tab() -> String {
     format!(
         r##"<div class="card"><div class="card-header"><h3 class="card-title">工具<span class="card-sub">共 {} 个</span></h3></div>
 <div class="card-body p-0 table-wrap"><table class="table table-hover mcp-tools-table"><thead><tr><th>名称</th><th>说明</th><th>参数</th><th>读或写</th><th>需要的权限</th></tr></thead><tbody>{}</tbody></table></div></div>
-<div class="card"><div class="card-header"><h3 class="card-title">HTTP API 与 stdio</h3></div><div class="card-body"><p class="sub">同一个密钥也能直接调用 HTTP 接口（<code>/api/v1</code>），或在本机用 <code>multihop mcp</code> 以 stdio 方式接入（工具相同，走本机命令行）。写接口可选带 <code>Idempotency-Key</code> 请求头，行为与 <code>request_id</code> 相同。</p>
+<div class="card"><div class="card-header"><h3 class="card-title">HTTP API 与 stdio</h3></div><div class="card-body"><p class="sub">同一个密钥也能直接调用 HTTP 接口（<code>/api/v1</code>），或在本机用 <code>tiaotiaomao mcp</code> 以 stdio 方式接入（工具相同，走本机命令行）。写接口可选带 <code>Idempotency-Key</code> 请求头，行为与 <code>request_id</code> 相同。</p>
 <pre class="code-block" id="http-example"><code>curl -H "Authorization: Bearer mh_你的密钥" {origin}/api/v1/urls
 curl -X POST -H "Authorization: Bearer mh_你的密钥" \
   -H "Content-Type: application/json" \
@@ -200,13 +200,13 @@ curl -X POST -H "Authorization: Bearer mh_你的密钥" \
 curl -X POST -H "Authorization: Bearer mh_你的密钥" -H "Content-Type: application/json" -d '{{"link":"https://example.com/b"}}' {origin}/api/v1/urls/12/rotate</code></pre>
 <pre class="code-block mt-3" id="stdio-config"><code>{{
   "mcpServers": {{
-    "multihop": {{
-      "command": "multihop",
+    "tiaotiaomao": {{
+      "command": "tiaotiaomao",
       "args": ["mcp", "--url", "{origin}", "--token", "mh_你的密钥"]
     }}
   }}
 }}</code></pre>
-<p class="sub mt-2 mb-0">stdio 方式也可以不写 --url 和 --token，改设环境变量 MULTIHOP_API_URL 和 MULTIHOP_API_TOKEN。</p>
+<p class="sub mt-2 mb-0">stdio 方式也可以不写 --url 和 --token，改设环境变量 TIAOTIAOMAO_API_URL 和 TIAOTIAOMAO_API_TOKEN（旧名 MULTIHOP_API_URL、MULTIHOP_API_TOKEN 仍然可用）。</p>
 <div class="mt-3 d-flex gap-2"><button type="button" class="btn btn-sm btn-tint" data-action="copy-pre" data-target="http-example"><svg class="icon"><use href="#icon-copy"/></svg>复制 HTTP 示例</button><button type="button" class="btn btn-sm btn-tint" data-action="copy-pre" data-target="stdio-config"><svg class="icon"><use href="#icon-copy"/></svg>复制 stdio 配置</button></div>
 </div></div>"##,
         tools::list().len(),

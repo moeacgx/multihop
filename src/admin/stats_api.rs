@@ -2,7 +2,7 @@
 //! line of a range, the per-day detail table and the recent-visitor list. Every endpoint is
 //! behind `Authed` and answers Chinese errors.
 //!
-//! Dates are days of the operator's time zone (`MULTIHOP_TZ_OFFSET_HOURS`, UTC+8 by default),
+//! Dates are days of the operator's time zone (`TIAOTIAOMAO_TZ_OFFSET_HOURS`, UTC+8 by default),
 //! written `YYYY-MM-DD`. A range is at most `MAX_RANGE_DAYS` days; the two date inputs of the
 //! page and these endpoints read the same setting, so a date means the same day everywhere.
 

@@ -1,7 +1,19 @@
 [package]
-name = "multihop"
+name = "tiaotiaomao"
 version = "1.0.0"
 edition = "2021"
+# 入口只来自下面的 [[bin]]，不再按 src/main.rs 自动推断
+autobins = false
+
+# 两个二进制入口指向同一份 main.rs：新名字 tiaotiaomao，旧名字 multihop 保留为别名。
+# 用旧名字启动时会在标准错误提示已更名。
+[[bin]]
+name = "tiaotiaomao"
+path = "src/main.rs"
+
+[[bin]]
+name = "multihop"
+path = "src/main.rs"
 
 [dependencies]
 rand = "0.8"

@@ -75,7 +75,9 @@ async fn the_page_script_checks_once_a_day_and_always_on_a_click() {
     let app = App::new("update-script").await;
     let js = app.get("/admin/static/admin.js").await.text;
     // the last automatic check is kept in localStorage; 24 hours between automatic checks
-    assert!(js.contains("multihop:last-update-check"));
+    assert!(
+        js.contains("tiaotiaomao:last-update-check") && js.contains("multihop:last-update-check")
+    );
     assert!(js.contains("24 * 60 * 60 * 1000"));
     // the modal asks with 立即更新 / 稍后, the manual button checks without looking at the clock
     assert!(js.contains("立即更新") && js.contains("稍后"));
@@ -95,7 +97,7 @@ async fn check_reports_a_newer_release() {
     assert_eq!(body["can_apply"], true);
     assert_eq!(
         body["release_url"],
-        "https://github.com/moeacgx/multihop/releases/tag/v1.0.1"
+        "https://github.com/moeacgx/tiaotiaomao/releases/tag/v1.0.1"
     );
     assert_eq!(body["published_at"], "2026-12-01T08:00:00Z");
     assert!(body["notes"].as_str().unwrap().contains("新功能一"));
@@ -163,7 +165,7 @@ async fn apply_replaces_the_program_and_keeps_the_old_one() {
 async fn apply_with_a_bad_checksum_leaves_the_program_untouched() {
     let asset = ASSET_LINUX;
     let mut app = App::build_with("update-badsum", Default::default(), |source, _| {
-        let tampered = make_tar_gz("multihop", b"ELF tampered");
+        let tampered = make_tar_gz("tiaotiaomao", b"ELF tampered");
         source.files.insert(asset.to_string(), tampered);
     });
     app.login().await;
@@ -239,7 +241,7 @@ async fn disabled_update_hides_the_entry_and_refuses_the_calls() {
     // the version itself is still shown
     assert!(page.contains("v1.0.0"));
     let reply = app.get("/admin/api/update/check").await;
-    assert_chinese_error(&reply, StatusCode::FORBIDDEN, "MULTIHOP_UPDATE_DISABLE");
+    assert_chinese_error(&reply, StatusCode::FORBIDDEN, "TIAOTIAOMAO_UPDATE_DISABLE");
     let reply = app.post("/admin/api/update/apply", json!({})).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(app.update_source.downloads.lock().unwrap().is_empty());

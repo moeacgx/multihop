@@ -249,7 +249,7 @@ async fn the_handshake_and_the_tool_list_follow_the_key() {
     )
     .await;
     assert_eq!(init.status, StatusCode::OK, "{}", init.text);
-    assert_eq!(init.json()["result"]["serverInfo"]["name"], "multihop");
+    assert_eq!(init.json()["result"]["serverInfo"]["name"], "tiaotiaomao");
 
     let note = mcp(
         &app,
@@ -271,7 +271,12 @@ async fn the_handshake_and_the_tool_list_follow_the_key() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["multihop_context", "list_urls", "get_url", "get_url_stats"]
+        [
+            "tiaotiaomao_context",
+            "list_urls",
+            "get_url",
+            "get_url_stats"
+        ]
     );
     // every write tool in the full list requires request_id
     let writer = key(&app, "可写", &crate::storage::ALL_PERMISSIONS, None);
@@ -300,8 +305,8 @@ async fn the_handshake_and_the_tool_list_follow_the_key() {
         );
     }
 
-    // multihop_context tells who the key is, and never shows the key
-    let context = tool(&app, &reader, "multihop_context", json!({})).await;
+    // tiaotiaomao_context tells who the key is, and never shows the key
+    let context = tool(&app, &reader, "tiaotiaomao_context", json!({})).await;
     assert_eq!(context["isError"], false);
     let body: Value = serde_json::from_str(&text(&context)).unwrap();
     assert_eq!(body["key_name"], "只读");
@@ -496,8 +501,8 @@ async fn the_page_shows_the_four_tabs_the_address_and_the_exposed_rules() {
         "工具参考",
         "调用密钥",
         "调用记录",
-        "MULTIHOP_MCP_KEY",
-        "multihop_context",
+        "TIAOTIAOMAO_MCP_KEY",
+        "tiaotiaomao_context",
         "bearer_token_env_var",
         "request_id",
     ] {
@@ -523,7 +528,7 @@ async fn the_page_shows_the_four_tabs_the_address_and_the_exposed_rules() {
 #[tokio::test]
 async fn an_old_key_migrated_to_full_permissions_still_works() {
     // a database written by `#27`: no permissions, no expiry column
-    let dir = std::env::temp_dir().join(format!("multihop-legacy-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tiaotiaomao-legacy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("legacy.db");
     let _ = std::fs::remove_file(&path);
