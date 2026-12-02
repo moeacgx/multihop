@@ -1777,6 +1777,18 @@
     });
   }
 
+  // ---------- Tooltip ----------
+  // 用 Tabler 自带的 tooltip（bootstrap.Tooltip）说明图标含义。鼠标悬停和键盘聚焦都显示，
+  // 不依赖原生 title 弹窗。
+  function initTooltips() {
+    var Tooltip = (window.tabler && window.tabler.Tooltip) || (window.bootstrap && window.bootstrap.Tooltip);
+    if (!Tooltip) { return; }
+    $$('[data-bs-toggle="tooltip"]').forEach(function (el) {
+      if (Tooltip.getInstance && Tooltip.getInstance(el)) { return; }
+      new Tooltip(el, { trigger: 'hover focus' });
+    });
+  }
+
   // ---------- 启动 ----------
   $$('[data-collapse]').forEach(initCollapse);
   // 从插件管理页点「设置」进来：带 #plugin-settings，直接展开（不改记住的状态）
@@ -1798,5 +1810,6 @@
   if (page === 'switches') { initSwitches(); }
   if (page === 'plugins') { pluginInitCards(); }
   if ($('#plugin-form')) { pluginInitForm(); }
+  initTooltips();
   initUpdate();
 })();
