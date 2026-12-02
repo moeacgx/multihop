@@ -178,15 +178,14 @@ mod tests {
     #[test]
     fn old_binary_name_is_detected() {
         use std::path::Path;
-        assert!(is_invoked_by_old_name(Some(Path::new(
-            "/usr/local/bin/multihop"
-        ))));
-        assert!(is_invoked_by_old_name(Some(Path::new(
-            "C:\\tools\\multihop.exe"
-        ))));
-        assert!(!is_invoked_by_old_name(Some(Path::new(
-            "/usr/local/bin/tiaotiaomao"
-        ))));
+        // 路径分隔符跟着平台走：Windows 上反斜杠才算分隔符，Linux 上不算
+        let (old, new) = if cfg!(windows) {
+            ("C:\\tools\\multihop.exe", "C:\\tools\\tiaotiaomao.exe")
+        } else {
+            ("/usr/local/bin/multihop", "/usr/local/bin/tiaotiaomao")
+        };
+        assert!(is_invoked_by_old_name(Some(Path::new(old))));
+        assert!(!is_invoked_by_old_name(Some(Path::new(new))));
         assert!(!is_invoked_by_old_name(None));
     }
 
